@@ -7,6 +7,7 @@ Subtitle-first video transcription for DeepSeek Harness. It uses subtitles when 
 ## Features
 
 - HTTP(S) video input through `yt-dlp`.
+- Local video and audio through an absolute `filePath`, with same-name SRT/VTT files and embedded text subtitles preferred before Whisper.
 - Subtitle-first processing with Whisper fallback.
 - SRT, text, JSON, Markdown summary, and metadata artifacts.
 - Cancellable jobs with status and list tools.
@@ -18,11 +19,11 @@ Child-process output is bounded independently per stream: `stdout` keeps a prefi
 
 ## Requirements
 
-Node.js 20+, Python 3.10+, `yt-dlp`, and `ffmpeg`. Install Node and Python dependencies, run `scripts/bootstrap.ps1`, then `npm run doctor`. The first real Whisper fallback downloads the `large-v3` model.
+Building from source needs Node.js 20+. Web links need `yt-dlp`, local files need `ffmpeg` and `ffprobe`, and speech recognition needs Python 3.10+ with `faster-whisper`. The first Whisper run downloads the `large-v3` model.
 
 ## Tools
 
-- `dsh_watch_video`
+- `dsh_watch_video` accepts one `url` or one local `filePath`.
 - `dsh_watch_video_status`
 - `dsh_watch_video_list`
 - `dsh_watch_video_cancel`

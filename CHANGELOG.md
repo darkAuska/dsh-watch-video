@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- Accept an absolute local video or audio path in `dsh_watch_video`.
+- Read matching subtitle files or embedded text subtitles before using Whisper for local media.
+- Extract local audio with FFmpeg and check the source duration with FFprobe.
+
 ## 0.1.2
 
 - Include the compiled plugin entry in the repository for GitHub installs without build-script approval.

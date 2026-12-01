@@ -44,7 +44,8 @@ const checks = [
   ['Node.js', process.execPath, ['--version'], 'Install Node.js 20+ from https://nodejs.org/.'],
   ['Python', process.platform === 'win32' ? 'py' : 'python', process.platform === 'win32' ? ['-3', '--version'] : ['--version'], 'Install Python 3.10+ from https://www.python.org/downloads/.'],
   ['yt-dlp', 'yt-dlp', ['--version'], 'Install yt-dlp: https://github.com/yt-dlp/yt-dlp#installation.'],
-  ['ffmpeg', 'ffmpeg', ['-version'], 'Install ffmpeg: https://ffmpeg.org/download.html.']
+  ['ffmpeg', 'ffmpeg', ['-version'], 'Install ffmpeg: https://ffmpeg.org/download.html.'],
+  ['ffprobe', 'ffprobe', ['-version'], 'Install an FFmpeg build that includes ffprobe: https://ffmpeg.org/download.html.']
 ];
 let failed = missingFiles.length > 0;
 for (const [label, command, args, hint] of checks) {

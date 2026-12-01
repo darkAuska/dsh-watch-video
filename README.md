@@ -6,8 +6,8 @@
 
 ## 核心能力
 
-- 支持 HTTP(S) 视频地址，使用 `yt-dlp` 获取媒体。
-- 字幕优先；必要时下载音频并用 Whisper 转录。
+- 支持网页视频链接，也支持电脑上已有的视频和音频文件。
+- 优先使用字幕。没有可读字幕时，提取音频并用 Whisper 转录。
 - 输出 `transcript.txt`、`transcript.json`、`transcript.srt`、`summary.md` 和 `metadata.json`。
 - 支持任务取消、状态查询、任务列表和转录并发限制。
 - 支持 Windows、Linux、macOS；任务超时会清理整个进程树。
@@ -18,17 +18,17 @@
 
 ## 安装依赖
 
-此 fork 的 `0.1.2` 适配 DeepSeek Harness `0.2.2-rc.5`。在 Harness 的「添加插件」窗口中粘贴下面的地址并点击安装。
+此 fork 的 `0.1.3` 适配 DeepSeek Harness `0.2.2-rc.5`。在 Harness 的「添加插件」窗口中粘贴下面的地址并点击安装。
 
 ```text
 https://github.com/darkAuska/dsh-watch-video.git
 ```
 
-该窗口也接受本地 `dsh-watch-video-0.1.2.tgz` 的绝对路径。安装后，在对话里发送视频链接并请助手转写。已有字幕时需要可用的 `yt-dlp`；语音转写还需要 `ffmpeg` 和安装了 `faster-whisper` 的 Python。
+该窗口也接受本地 `dsh-watch-video-0.1.3.tgz` 的绝对路径。处理网页链接需要 `yt-dlp`。读取本地媒体需要 `ffmpeg` 和 `ffprobe`。语音转写还需要安装了 `faster-whisper` 的 Python。
 
 从源码生成安装包时，在仓库目录依次运行 `npm ci`、`npm run build` 和 `npm pack`。修改 TypeScript 源码后，重新构建并提交 `dist/index.js`，使通过 GitHub 安装的版本也能获得改动。
 
-需要 Node.js 20+、Python 3.10+、`yt-dlp` 和 `ffmpeg`。在项目目录运行：
+从源码构建需要 Node.js 20+，语音转写需要 Python 3.10+。可以在项目目录运行这几条命令。
 
 ```powershell
 npm install
@@ -38,6 +38,14 @@ npm run doctor
 ```
 
 首次真正使用 Whisper fallback 时，faster-whisper 会下载 `large-v3` 模型，需要数 GB 磁盘空间。测试和打包检查不会下载模型或访问真实站点。
+
+## 处理本地视频
+
+复制视频的完整路径，在 Harness 对话里发送这句话。
+
+> 请用 `dsh_watch_video` 处理本地文件 `D:\网课\第二讲.mp4`，生成带时间戳的逐字稿。
+
+Windows「复制文件地址」生成的双引号可以保留。插件先读取同目录的同名 `.srt` 或 `.vtt`，再尝试内嵌文字字幕，最后用 Whisper 转写音轨。网页视频填写 `url`，本地文件填写 `filePath`，每次提交一个来源。
 
 ## DSH 工具
 
@@ -50,7 +58,7 @@ npm run doctor
 
 ## 安全边界
 
-只接受不含凭证和控制字符的 HTTP(S) 地址；不绕过登录、付费墙、DRM 或平台限制。外部进程使用参数数组和 `shell: false`。请确认你对内容拥有访问、下载、转录和保存权限。
+网页地址采用 HTTP(S)，且不得含凭证和控制字符。本地输入采用媒体文件的完整路径。外部进程使用参数数组和 `shell: false`。请确认你对内容拥有访问、下载、转录和保存权限。
 
 ## 验证
 

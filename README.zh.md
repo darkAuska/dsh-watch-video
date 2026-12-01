@@ -1,6 +1,10 @@
 # dsh-watch-video
 
-面向 DeepSeek Harness 的字幕优先视频转录插件，使用确定性抽取式 Markdown 总结。它通过 `yt-dlp` 获取媒体；字幕不可用、失败或清洗后为空时，才使用 faster-whisper 的 `large-v3`。不调用外部 LLM。
+面向 DeepSeek Harness 的字幕优先视频转录插件，使用确定性抽取式 Markdown 总结。网页视频通过 `yt-dlp` 获取。找不到可用字幕时，语音转写由 faster-whisper 的 `large-v3` 在本机完成。
+
+## 本地文件
+
+`dsh_watch_video` 每次接收一个网页 `url` 或本地 `filePath`。本地文件需提供完整路径，支持 MP4、M4V、MOV、MKV、WebM、AVI、MP3、M4A、WAV、FLAC、OGG 和 Opus。插件用 FFprobe 检查时长，从同名 SRT/VTT 文件或内嵌文字字幕读取内容，有需要时再用 FFmpeg 提取首条音轨给 Whisper。可通过 `ffmpegPath`、`ffprobePath` 配置程序路径。转写结果保存在任务目录。
 
 ## 安装
 
@@ -32,7 +36,7 @@
 
 使用 `dsh_watch_video_status` 并传入 UUID `jobId` 查询单个任务，或无参数调用 `dsh_watch_video_list`，列出当前 Node.js 进程中的运行任务和保留的终态任务。状态摘要只包含 `jobId`、`status`、`phase`、`createdAt`、`updatedAt`、`method`、`progress`、`message`、`found`，不会包含 transcript、进程句柄、PID、凭证或绝对路径。除非存在可靠的有限进度值，否则 `progress` 为 `null`。不存在或已淘汰的任务返回 `found: false` 与 `status: not_found`。
 
-支持的阶段为 `queued`、`probing_subtitles`、`downloading_audio`、`transcribing`、`writing_artifacts`、`completed`、`failed` 和 `cancelled`。当前进程按 FIFO 保留最近 1000 个 completed、failed、cancelled 终态摘要；运行任务在清理完成前单独保留。查询只读，不会启动进程或修改任务目录。先用 status/list 找到 `jobId`，再把它传给 `dsh_watch_video_cancel`；查询不会取消或重新激活任务，取消与完成仍遵守现有终态认领逻辑。
+支持的阶段为 `queued`、`probing_subtitles`、`downloading_audio`、`extracting_audio`、`transcribing`、`writing_artifacts`、`completed`、`failed` 和 `cancelled`。当前进程按 FIFO 保留最近 1000 个 completed、failed、cancelled 终态摘要；运行任务在清理完成前单独保留。查询只读，不会启动进程或修改任务目录。先用 status/list 找到 `jobId`，再把它传给 `dsh_watch_video_cancel`；查询不会取消或重新激活任务，取消与完成仍遵守现有终态认领逻辑。
 
 ## 版权与责任边界
 

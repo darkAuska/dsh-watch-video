@@ -11,6 +11,7 @@ export const name = 'dsh-watch-video';
 export const inject = ['tools'];
 export const Config = Schema.object({
   outputDir: Schema.string().required(), ytDlpPath: Schema.string(), pythonPath: Schema.string(),
+  ffmpegPath: Schema.string(), ffprobePath: Schema.string(),
   transcribeScript: Schema.string(), ytDlpPrefixArgs: Schema.array(String), pythonPrefixArgs: Schema.array(String),
   device: Schema.string().default('cuda'), computeType: Schema.string().default('int8_float16'), language: Schema.string(),
   timeoutMs: Schema.number().default(15 * 60 * 1000), outputLimitBytes: Schema.number(),
@@ -23,6 +24,8 @@ export const Config = Schema.object({
 const defaultTranscribeScript = fileURLToPath(new URL('../scripts/transcribe.py', import.meta.url));
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 const DEFAULT_OUTPUT_LIMIT = 1024 * 1024;
+const DEFAULT_MAX_DURATION_SECONDS = 3600;
+const DEFAULT_MAX_FILE_BYTES = 500 * 1024 * 1024;
 export const JOB_INSTANCE_ID = crypto.randomUUID();
 export const JOB_INSTANCE_STARTED_AT = new Date().toISOString();
 export const DEFAULT_STALE_JOB_AFTER_MS = 6 * 60 * 60 * 1000;
@@ -56,10 +59,13 @@ export type TranscriptSegment = { start: number; end: number; text: string };
 export type Transcript = { text: string; segments?: TranscriptSegment[] };
 export type SubtitleCue = TranscriptSegment;
 
+const SUBTITLE_TIME = /^(?:(\d{2,}):)?(\d{2}):(\d{2})[.,](\d{3})$/;
+const SUBTITLE_CUE = /^((?:\d{2,}:)?\d{2}:\d{2}[.,]\d{3})\s*-->\s*((?:\d{2,}:)?\d{2}:\d{2}[.,]\d{3})(?:\s+.*)?$/;
+
 function parseTimestamp(value: string): number {
-  const match = /^(\d{2,}):(\d{2}):(\d{2})[.,](\d{3})$/.exec(value);
+  const match = SUBTITLE_TIME.exec(value);
   if (!match) throw new Error('invalid subtitle timestamp: ' + value);
-  const hours = Number(match[1]); const minutes = Number(match[2]); const seconds = Number(match[3]); const milliseconds = Number(match[4]);
+  const hours = Number(match[1] ?? 0); const minutes = Number(match[2]); const seconds = Number(match[3]); const milliseconds = Number(match[4]);
   if (minutes >= 60 || seconds >= 60 || !Number.isFinite(hours)) throw new Error('invalid subtitle timestamp: ' + value);
   return hours * 3600 + minutes * 60 + seconds + milliseconds / 1000;
 }
@@ -77,7 +83,7 @@ export function parseSubtitleCues(source: string): SubtitleCue[] {
     if (!line) { index++; continue; }
     if (/^(NOTE|STYLE|REGION)(?:\s|$)/i.test(line)) { index++; while (index < lines.length && lines[index].trim()) index++; continue; }
     if (/^WEBVTT(?:\s|$)/i.test(line)) { index++; continue; }
-    const match = /^(\d{2,}:\d{2}:\d{2}[.,]\d{3})\s*-->\s*(\d{2,}:\d{2}:\d{2}[.,]\d{3})(?:\s+.*)?$/.exec(line);
+    const match = SUBTITLE_CUE.exec(line);
     if (!match) { index++; continue; }
     const start = parseTimestamp(match[1]); const end = parseTimestamp(match[2]);
     const textLines: string[] = []; index++;
@@ -318,6 +324,7 @@ export function validateUrl(value: string) {
 }
 
 type RunResult = { ok: boolean; stdout: string; stderr: string; stdoutBytes?: number; stderrBytes?: number; stdoutStrategy?: 'prefix'; stderrStrategy?: 'tail'; timedOut?: boolean; outputLimitExceeded?: boolean; cancelled?: boolean; terminationReason?: 'timeout' | 'outputLimitExceeded' | 'cancel'; errorCode?: string; diagnosticMessage?: string; exitCode?: number | null };
+type RunOptions = { timeoutMs?: number; outputLimitBytes?: number; signal?: AbortSignal };
 
 export class JobCancelledError extends Error {
   constructor() { super('job cancelled by user'); this.name = 'JobCancelledError'; }
@@ -345,7 +352,7 @@ export function resolvePythonPath(pluginRoot = fileURLToPath(new URL('..', impor
   return candidates.find((candidate) => existsSync(candidate)) || 'python';
 }
 
-export function run(file: string, args: string[], cwd: string, options: { timeoutMs?: number; outputLimitBytes?: number; signal?: AbortSignal } = {}) {
+export function run(file: string, args: string[], cwd: string, options: RunOptions = {}) {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const outputLimitBytes = options.outputLimitBytes ?? DEFAULT_OUTPUT_LIMIT;
   return new Promise<RunResult>((resolve) => {
@@ -420,6 +427,101 @@ export function selectSubtitle(files: SubtitleFile[], requested?: string) {
     return a.name.localeCompare(b.name);
   })[0];
 }
+
+const LOCAL_MEDIA_EXTENSIONS = new Set(['.mp4', '.m4v', '.mov', '.mkv', '.webm', '.avi', '.mp3', '.m4a', '.wav', '.flac', '.ogg', '.opus']);
+const LOCAL_MEDIA_FORMATS = 'mov,matroska,webm,avi,mp3,wav,flac,ogg';
+const TEXT_SUBTITLE_CODECS = new Set(['subrip', 'mov_text', 'webvtt', 'ass', 'ssa', 'text']);
+type MediaSource = { kind: 'url' | 'file'; value: string };
+type UnderstandArgs = { url?: string; filePath?: string; summaryInstruction?: string };
+type MediaStream = { index: number; codec_type?: string; codec_name?: string; tags?: { language?: string } };
+
+async function resolveMediaSource({ url, filePath }: UnderstandArgs): Promise<MediaSource> {
+  if ((url === undefined) === (filePath === undefined)) {
+    throw new Error('Provide exactly one video source: a web link (url) or an absolute local path (filePath).');
+  }
+  if (url !== undefined) return { kind: 'url', value: validateUrl(url).href };
+  const localPath = filePath!.trim().replace(/^"(.*)"$/, '$1');
+  if (/[\u0000-\u001f\u007f]/.test(localPath) || !path.isAbsolute(localPath)
+    || (process.platform === 'win32' && path.parse(localPath).root.length === 1)) {
+    throw new Error('filePath must be a full local path such as D:\\Courses\\lesson.mp4.');
+  }
+  if (!LOCAL_MEDIA_EXTENSIONS.has(path.extname(localPath).toLowerCase())) {
+    throw new Error('filePath must point to a supported media file such as MP4, MKV, MP3, or WAV.');
+  }
+  const input = await fs.stat(localPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+      throw new Error('Local media file was not found. Check filePath.');
+    }
+    throw error;
+  });
+  if (!input.isFile()) throw new Error('filePath must point to a file.');
+  return { kind: 'file', value: path.normalize(localPath) };
+}
+
+function localMediaInput(filePath: string) {
+  return ['-protocol_whitelist', 'file', '-format_whitelist', LOCAL_MEDIA_FORMATS, '-i', filePath];
+}
+
+async function probeLocalMedia(filePath: string, config: any, jobDir: string, options: RunOptions) {
+  const result = await run(config.ffprobePath || 'ffprobe', [
+    '-v', 'error', '-show_entries', 'format=duration:stream=index,codec_type,codec_name:stream_tags=language',
+    '-of', 'json', ...localMediaInput(filePath),
+  ], jobDir, options);
+  throwIfCancelled(options.signal);
+  if (!result.ok) throw new Error('Could not read local media with FFprobe: ' + result.stderr);
+  const probe: { format?: { duration?: string }; streams?: MediaStream[] } = JSON.parse(result.stdout);
+  const duration = Number(probe.format?.duration);
+  if (!Number.isFinite(duration) || duration <= 0) throw new Error('Could not determine local media duration.');
+  if (duration > (config.maxDurationSeconds ?? DEFAULT_MAX_DURATION_SECONDS)) {
+    throw new Error('Local media duration exceeded maxDurationSeconds.');
+  }
+  return probe.streams ?? [];
+}
+
+function localSubtitleTranscript(source: string): Transcript | undefined {
+  try {
+    const segments = parseSubtitleCues(source).filter((cue) => cue.end > cue.start);
+    if (segments.length) return { text: segments.map((cue) => cue.text).join('\n'), segments };
+  } catch {
+    // A damaged subtitle file can still be handled by the next track or by speech recognition.
+  }
+}
+
+async function readLocalSubtitles(filePath: string, streams: MediaStream[], config: any, jobDir: string, options: RunOptions) {
+  const parsed = path.parse(filePath);
+  const sidecarLimit = options.outputLimitBytes ?? DEFAULT_OUTPUT_LIMIT;
+  for (const extension of ['.srt', '.vtt']) {
+    const sidecar = path.join(parsed.dir, parsed.name + extension);
+    const info = await fs.lstat(sidecar).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!info?.isFile() || info.size > sidecarLimit) continue;
+    const subtitles = localSubtitleTranscript(await fs.readFile(sidecar, 'utf8'));
+    if (subtitles) return subtitles;
+  }
+  const textTracks = streams.filter((stream) => stream.codec_type === 'subtitle' && TEXT_SUBTITLE_CODECS.has(stream.codec_name ?? ''));
+  const track = textTracks.find((stream) => languageMatches(stream.tags?.language ?? '', config.language)) ?? textTracks[0];
+  if (!track) return undefined;
+  const result = await run(config.ffmpegPath || 'ffmpeg', [
+    '-nostdin', '-v', 'error', ...localMediaInput(filePath), '-map', '0:' + track.index,
+    '-c:s', 'srt', '-f', 'srt', 'pipe:1',
+  ], jobDir, options);
+  throwIfCancelled(options.signal);
+  return result.ok ? localSubtitleTranscript(result.stdout) : undefined;
+}
+
+async function readRemoteSubtitles(url: string, limits: string[], config: any, jobDir: string, options: RunOptions): Promise<Transcript | undefined> {
+  const subtitleArgs = [...limits, '--skip-download', '--write-subs', '--write-auto-subs', '--sub-format', 'vtt', '-o', path.join(jobDir, 'source.%(ext)s'), url];
+  const result = await run(config.ytDlpPath || 'yt-dlp', [...(config.ytDlpPrefixArgs || []), ...subtitleArgs], jobDir, options);
+  throwIfCancelled(options.signal);
+  if (!result.ok) return undefined;
+  const names = (await fs.readdir(jobDir)).filter((name) => /\.(?:vtt|srt)$/i.test(name));
+  const subtitle = selectSubtitle(names.map((name) => ({ name, manual: !/\.auto\./i.test(name), language: name.match(/\.([A-Za-z]{2,}(?:-[A-Za-z0-9]+)?)\.(?:vtt|srt)$/i)?.[1] })), config.language);
+  if (!subtitle) return undefined;
+  const content = await fs.readFile(path.join(jobDir, subtitle.name), 'utf8');
+  const text = cleanSubtitle(content, path.extname(subtitle.name));
+  return text ? { text, segments: parseSubtitleCues(content) } : undefined;
+}
 type SemaphoreWaiter = { resolve: (release: () => void) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout; signal?: AbortSignal; onAbort?: () => void; settled: boolean };
 
 export class FifoSemaphore {
@@ -484,7 +586,7 @@ async function transcribe(audio: string, config: any, jobDir: string, signal?: A
 const tempNames = (name: string) => name.startsWith('source.') || name === 'yt-args.json' || /^\.(?:transcript\.json|transcript\.txt|summary\.md|transcript\.srt|metadata\.json)-[0-9a-f-]+\.tmp$/i.test(name);
 
 export type JobStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'not_found';
-export type JobPhase = 'queued' | 'probing_subtitles' | 'downloading_audio' | 'transcribing' | 'writing_artifacts' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
+export type JobPhase = 'queued' | 'probing_subtitles' | 'downloading_audio' | 'extracting_audio' | 'transcribing' | 'writing_artifacts' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 export type JobStatusSummary = {
   jobId: string; status: JobStatus; phase: JobPhase; createdAt: string; updatedAt: string;
   method: 'subtitles' | 'whisper' | null; progress: number | null; message: string; found: true;
@@ -543,9 +645,9 @@ export async function cancelJob(jobId: string) {
   return { jobId, status: job.phase, cancelled: false, message: 'job is already ' + job.phase };
 }
 
-export async function understand(args: any, config: any) {
+export async function understand(args: UnderstandArgs, config: any) {
   validateResourceConfig(config);
-  const url = validateUrl(args.url);
+  const source = await resolveMediaSource(args);
   await recoverInterruptedJobs(config.outputDir, { staleJobAfterMs: config.staleJobAfterMs });
   await cleanupArtifacts(config.outputDir, { retentionDays: config.retentionDays, maxTotalBytes: config.maxTotalBytes });
   const jobId = crypto.randomUUID(); const jobDir = path.join(config.outputDir, jobId);
@@ -555,7 +657,8 @@ export async function understand(args: any, config: any) {
   const now = new Date().toISOString();
   const summary: JobStatusSummary = { jobId, status: 'running', phase: 'queued', createdAt: now, updatedAt: now, method: 'subtitles', progress: null, message: 'Job queued', found: true };
   const job: ActiveJob = { controller, phase: 'running', done, finish: finishJob, summary };
-  const metadata: any = { url: url.href, jobId, status: 'running', phase: 'queued', method: 'subtitles', createdAt: now, updatedAt: now, instanceId: JOB_INSTANCE_ID, startedAt: JOB_INSTANCE_STARTED_AT, jobCreatedAt: now, heartbeatAt: now };
+  const sourceMetadata = source.kind === 'file' ? { filePath: source.value } : { url: source.value };
+  const metadata: any = { ...sourceMetadata, jobId, status: 'running', phase: 'queued', method: 'subtitles', createdAt: now, updatedAt: now, instanceId: JOB_INSTANCE_ID, startedAt: JOB_INSTANCE_STARTED_AT, jobCreatedAt: now, heartbeatAt: now };
   const metadataPath = path.join(jobDir, 'metadata.json');
   let metadataWriteChain = Promise.resolve();
   const persistMetadata = () => {
@@ -566,7 +669,8 @@ export async function understand(args: any, config: any) {
   let heartbeatTimer: NodeJS.Timeout | undefined;
   let heartbeatStopped = false;
   const runOptions = { timeoutMs: config.timeoutMs, outputLimitBytes: config.maxOutputBytes ?? config.outputLimitBytes, signal: controller.signal };
-  const limits = ['--no-playlist', '--match-filter', 'duration <= ' + (config.maxDurationSeconds ?? 3600), '--max-filesize', String(config.maxFileBytes ?? 500 * 1024 * 1024)];
+  const maxFileBytes = config.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+  const limits = ['--no-playlist', '--match-filter', 'duration <= ' + (config.maxDurationSeconds ?? DEFAULT_MAX_DURATION_SECONDS), '--max-filesize', String(maxFileBytes)];
   activeJobs.set(jobId, job);
   try {
     await fs.mkdir(jobDir, { recursive: true });
@@ -579,25 +683,35 @@ export async function understand(args: any, config: any) {
     }, config.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS);
     updateSummary(job, { phase: 'probing_subtitles', message: 'Probing subtitles' }); metadata.phase = job.summary.phase; metadata.updatedAt = job.summary.updatedAt; await persistMetadata();
     throwIfCancelled(controller.signal);
-    const subtitleArgs = [...limits, '--skip-download', '--write-subs', '--write-auto-subs', '--sub-format', 'vtt', '-o', path.join(jobDir, 'source.%(ext)s'), url.href];
-    let result = await run(config.ytDlpPath || 'yt-dlp', [...(config.ytDlpPrefixArgs || []), ...subtitleArgs], jobDir, runOptions); let text = '';
+    const streams = source.kind === 'file' ? await probeLocalMedia(source.value, config, jobDir, runOptions) : [];
+    const subtitles = source.kind === 'file'
+      ? await readLocalSubtitles(source.value, streams, config, jobDir, runOptions)
+      : await readRemoteSubtitles(source.value, limits, config, jobDir, runOptions);
     throwIfCancelled(controller.signal);
-    const subtitleNames = (await fs.readdir(jobDir)).filter((n) => /\.(?:vtt|srt)$/i.test(n));
-    const subtitle = selectSubtitle(subtitleNames.map((name) => ({ name, manual: !/\.auto\./i.test(name), language: name.match(/\.([A-Za-z]{2,}(?:-[A-Za-z0-9]+)?)\.(?:vtt|srt)$/i)?.[1] })), config.language);
-    let srtSegments: SubtitleCue[] | undefined;
-    if (subtitle) {
-      const subtitleSource = await fs.readFile(path.join(jobDir, subtitle.name), 'utf8');
-      text = cleanSubtitle(subtitleSource, path.extname(subtitle.name));
-      srtSegments = parseSubtitleCues(subtitleSource);
-    }
-    if (!result.ok || !text) {
-      updateSummary(job, { phase: 'downloading_audio', method: 'whisper', message: 'Downloading audio' }); metadata.method = 'whisper'; metadata.phase = job.summary.phase; metadata.updatedAt = job.summary.updatedAt; await persistMetadata(); const audio = path.join(jobDir, 'audio.wav');
-      result = await run(config.ytDlpPath || 'yt-dlp', [...(config.ytDlpPrefixArgs || []), ...limits, '-x', '--audio-format', 'wav', '-o', audio, url.href], jobDir, runOptions);
+    let text = subtitles?.text ?? '';
+    let srtSegments = subtitles?.segments;
+    if (!subtitles) {
+      const local = source.kind === 'file';
+      if (local && !streams.some((stream) => stream.codec_type === 'audio')) {
+        throw new Error('The local media has no audio track or readable subtitles.');
+      }
+      const phase = local ? 'extracting_audio' : 'downloading_audio';
+      updateSummary(job, { phase, method: 'whisper', message: local ? 'Extracting audio from local file' : 'Downloading audio' });
+      metadata.method = 'whisper'; metadata.phase = job.summary.phase; metadata.updatedAt = job.summary.updatedAt; await persistMetadata();
+      const audio = path.join(jobDir, 'audio.wav');
+      const extraction = local
+        ? await run(config.ffmpegPath || 'ffmpeg', [
+            '-nostdin', '-v', 'error', ...localMediaInput(source.value), '-map', '0:a:0',
+            '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-fs', String(maxFileBytes + 1), audio,
+          ], jobDir, runOptions)
+        : await run(config.ytDlpPath || 'yt-dlp', [
+            ...(config.ytDlpPrefixArgs || []), ...limits, '-x', '--audio-format', 'wav', '-o', audio, source.value,
+          ], jobDir, runOptions);
       throwIfCancelled(controller.signal);
-      if (!result.ok) throw new Error(result.stderr || 'yt-dlp audio extraction failed');
-      const audioSize = (await fs.stat(audio)).size; if (audioSize > (config.maxFileBytes ?? 500 * 1024 * 1024)) throw new Error('audio output exceeded maxFileBytes');
+      if (!extraction.ok) throw new Error(extraction.stderr || (local ? 'FFmpeg audio extraction failed' : 'yt-dlp audio extraction failed'));
+      const audioSize = (await fs.stat(audio)).size; if (audioSize > maxFileBytes) throw new Error('audio output exceeded maxFileBytes');
       updateSummary(job, { phase: 'transcribing', message: 'Transcribing audio', progress: null }); metadata.phase = job.summary.phase; metadata.updatedAt = job.summary.updatedAt; await persistMetadata();
-      result = await transcribe(audio, config, jobDir, controller.signal);
+      const result = await transcribe(audio, config, jobDir, controller.signal);
       throwIfCancelled(controller.signal);
       if (!result.ok) throw new Error(result.stderr || 'transcription failed');
       const transcript = await readTranscript(path.join(jobDir, 'transcript.json')); text = transcript.text; srtSegments = transcript.segments;
@@ -643,14 +757,24 @@ export async function understand(args: any, config: any) {
   }
 }
 const output = { schema: { type: 'object', additionalProperties: false, properties: { jobDir: { type: 'string', required: true }, method: { type: 'string', enum: ['subtitles', 'whisper'], required: true }, transcriptPath: { type: 'string', required: true }, srtPath: { type: 'string' }, summaryPath: { type: 'string', required: true }, metadataPath: { type: 'string', required: true }, transcriptSummary: { type: 'string', required: true } } }, render: (_args: any, value: any) => [{ type: 'text', text: JSON.stringify(value) }] };
-const statusOutput = { schema: { type: 'object', additionalProperties: false, properties: { jobId: { type: 'string', required: true }, status: { type: 'string', enum: ['running', 'completed', 'failed', 'cancelled', 'interrupted', 'not_found'], required: true }, phase: { type: 'string', enum: ['queued', 'probing_subtitles', 'downloading_audio', 'transcribing', 'writing_artifacts', 'completed', 'failed', 'cancelled', 'interrupted'], required: true }, createdAt: { type: 'string', required: true }, updatedAt: { type: 'string', required: true }, method: { oneOf: [{ type: 'string', enum: ['subtitles', 'whisper'] }, { type: 'null' }], required: true }, progress: { oneOf: [{ type: 'number' }, { type: 'null' }], required: true }, message: { type: 'string', required: true }, found: { type: 'boolean', required: true } } }, render: (_args: any, value: any) => [{ type: 'text', text: JSON.stringify(value) }] };
+const statusOutput = { schema: { type: 'object', additionalProperties: false, properties: { jobId: { type: 'string', required: true }, status: { type: 'string', enum: ['running', 'completed', 'failed', 'cancelled', 'interrupted', 'not_found'], required: true }, phase: { type: 'string', enum: ['queued', 'probing_subtitles', 'downloading_audio', 'extracting_audio', 'transcribing', 'writing_artifacts', 'completed', 'failed', 'cancelled', 'interrupted'], required: true }, createdAt: { type: 'string', required: true }, updatedAt: { type: 'string', required: true }, method: { oneOf: [{ type: 'string', enum: ['subtitles', 'whisper'] }, { type: 'null' }], required: true }, progress: { oneOf: [{ type: 'number' }, { type: 'null' }], required: true }, message: { type: 'string', required: true }, found: { type: 'boolean', required: true } } }, render: (_args: any, value: any) => [{ type: 'text', text: JSON.stringify(value) }] };
 const listOutput = { schema: { type: 'array', items: statusOutput.schema }, render: (_args: any, value: any) => [{ type: 'text', text: JSON.stringify(value) }] };
 export const cancelOutput = { schema: { type: 'object', additionalProperties: false, properties: { jobId: { type: 'string', required: true }, status: { type: 'string', enum: ['not_found', 'completed', 'failed', 'cancelled', 'interrupted'], required: true }, cancelled: { type: 'boolean', required: true }, message: { type: 'string', required: true } } }, render: (_args: any, value: any) => [{ type: 'text', text: JSON.stringify(value) }] };
 export const cancelToolDefinition = { name: 'dsh_watch_video_cancel', description: 'Cancel a running video understanding job in this process.', parameters: { jobId: { type: 'string', required: true } }, output: cancelOutput, execute: (args: any) => { if (Object.keys(args).length !== 1) throw new Error('cancel parameters only allow jobId'); return cancelJob(args.jobId); } };
 export const statusToolDefinition = { name: 'dsh_watch_video_status', description: 'Read one video understanding job status in this process.', parameters: { jobId: { type: 'string', required: true } }, output: statusOutput, execute: (args: any) => { if (Object.keys(args).length !== 1) throw new Error('status parameters only allow jobId'); return getJobStatus(args.jobId); } };
 export const listToolDefinition = { name: 'dsh_watch_video_list', description: 'List video understanding jobs in this process.', parameters: {}, output: listOutput, execute: (args: any) => { if (Object.keys(args).length !== 0) throw new Error('list parameters must be empty'); return listJobs(); } };
 export function apply(ctx: any, config: any) {
-  ctx.tools.register((defineTool as any)({ name: 'dsh_watch_video', description: 'Transcribe and summarize a video, preferring available subtitles.', parameters: { url: { type: 'string', required: true }, summaryInstruction: { type: 'string' } }, output, execute: (args: any) => understand(args, config) }));
+  ctx.tools.register((defineTool as any)({
+    name: 'dsh_watch_video',
+    description: 'Transcribe a video or audio file, preferring available subtitles. Provide exactly one of url or filePath. Use filePath for a local file.',
+    parameters: {
+      url: { type: 'string', description: 'HTTP or HTTPS video link.' },
+      filePath: { type: 'string', description: 'Absolute path to a local media file, for example D:\\Courses\\lesson.mp4.' },
+      summaryInstruction: { type: 'string' },
+    },
+    output,
+    execute: (args: UnderstandArgs) => understand(args, config),
+  }));
   ctx.tools.register((defineTool as any)(cancelToolDefinition));
   ctx.tools.register((defineTool as any)(statusToolDefinition));
   ctx.tools.register((defineTool as any)(listToolDefinition));
