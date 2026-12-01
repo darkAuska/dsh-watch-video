@@ -1,6 +1,6 @@
 {
   "name": "dsh-watch-video",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Subtitle-first cross-platform video transcription for DeepSeek Harness using yt-dlp and faster-whisper large-v3.",
   "type": "module",
   "main": "dist/index.js",
@@ -13,7 +13,6 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test tests/*.test.mjs",
-    "prepack": "npm run build",
     "pack:check": "npm pack --dry-run",
     "verify:pack": "node scripts/verify-pack.mjs",
     "doctor": "node scripts/doctor.mjs"

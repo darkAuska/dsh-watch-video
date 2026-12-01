@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- Include the compiled plugin entry in the repository for GitHub installs without build-script approval.
+- Check in CI that the compiled entry matches the TypeScript source.
+
 ## 0.1.1
 
 - Target DeepSeek Harness `0.2.2-rc.5` and its tool SDK.
