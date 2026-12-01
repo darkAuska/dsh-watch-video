@@ -8,6 +8,7 @@ import { understand, cancelJob, getActiveJobIds } from '../dist/index.js';
 const yt = path.resolve('tests/fake-ytdlp.mjs');
 const transcribe = path.resolve('tests/fake-transcribe.mjs');
 const failingTranscribe = path.resolve('tests/fake-transcribe-fail.mjs');
+const cleanupOptions = { recursive: true, force: true, maxRetries: 3, retryDelay: 50 };
 const config = (outputDir, maxConcurrentTranscriptions = 1, script = transcribe) => ({ outputDir, ytDlpPath: process.execPath, ytDlpPrefixArgs: [yt, '--fail-subs'], pythonPath: process.execPath, transcribeScript: script, device: 'cpu', maxDurationSeconds: 90, maxFileBytes: 100, maxOutputBytes: 1024, timeoutMs: 2000, maxConcurrentTranscriptions });
 const maxActive = (events) => { let active = 0, maximum = 0; for (const line of events.trim().split('\n')) { active += line.startsWith('start ') ? 1 : -1; maximum = Math.max(maximum, active); } return maximum; };
 const waitFor = async (predicate, timeoutMs = 1500) => { const end = Date.now() + timeoutMs; while (!(await predicate())) { if (Date.now() >= end) throw new Error('condition timed out'); await new Promise((resolve) => setTimeout(resolve, 5)); } };
@@ -20,7 +21,7 @@ for (const limit of [1, 3]) test('fake runner respects transcription concurrency
   const events = await fs.readFile(path.join(out, 'fake-transcribe-events.log'), 'utf8');
   assert.ok(maxActive(events) <= limit, `observed ${maxActive(events)} concurrent transcriptions, limit was ${limit}`);
   assert.equal(events.trim().split('\n').length, 2 * (limit + 2));
-  await fs.rm(out, { recursive: true, force: true });
+  await fs.rm(out, cleanupOptions);
 });
 
 test('heartbeat updates during a job and stops after completion', async () => {
@@ -42,7 +43,7 @@ test('heartbeat updates during a job and stops after completion', async () => {
     await new Promise((resolve) => setTimeout(resolve, 1100));
     const stopped = JSON.parse(await fs.readFile(metadataPath, 'utf8'));
     assert.equal(stopped.heartbeatAt, completed.heartbeatAt);
-  } finally { await fs.rm(out, { recursive: true, force: true }); }
+  } finally { await fs.rm(out, cleanupOptions); }
 });
 
 test('subtitle jobs do not consume transcription slots', async () => {
@@ -54,7 +55,7 @@ test('subtitle jobs do not consume transcription slots', async () => {
   const subtitle = await understand({ url: 'https://example.test/video' }, subtitleConfig);
   assert.equal(subtitle.method, 'subtitles');
   await whisper;
-  await fs.rm(out, { recursive: true, force: true });
+  await fs.rm(out, cleanupOptions);
 });
 
 test('cancelling a running transcribe process releases the FIFO slot', async () => {
@@ -68,7 +69,7 @@ test('cancelling a running transcribe process releases the FIFO slot', async () 
   assert.equal(metadata.status, 'cancelled'); assert.match(metadata.cancelReason, /user/); assert.deepEqual(await fs.readdir(jobDir), ['metadata.json']);
   const next = await understand({ url: 'https://example.test/video' }, { ...config(out, 1), timeoutMs: 2000 });
   assert.equal(next.method, 'whisper'); assert.equal(getActiveJobIds().includes(current.jobId), false);
-  await fs.rm(out, { recursive: true, force: true });
+  await fs.rm(out, cleanupOptions);
 });
 
 test('cancelling a queued transcription removes it and lets the next task run', async () => {
@@ -88,7 +89,7 @@ test('cancelling a queued transcription removes it and lets the next task run', 
   const events = await fs.readFile(path.join(out, 'fake-transcribe-events.log'), 'utf8');
   assert.equal(events.includes(second.jobId), false); assert.ok(events.includes(first.jobId)); assert.ok(events.includes(third.jobId));
   assert.deepEqual(await fs.readdir(path.join(out, second.jobId)), ['metadata.json']);
-  await fs.rm(out, { recursive: true, force: true });
+  await fs.rm(out, cleanupOptions);
 });
 
 test('failed transcription releases the FIFO slot for the next task', async () => {
@@ -101,5 +102,5 @@ test('failed transcription releases the FIFO slot for the next task', async () =
   assert.equal((await next).method, 'whisper');
   const events = await fs.readFile(path.join(out, 'fake-transcribe-events.log'), 'utf8');
   assert.deepEqual(events.trim().split('\n').map((line) => line.split(' ')[0]), ['start', 'end', 'start', 'end']);
-  await fs.rm(out, { recursive: true, force: true });
+  await fs.rm(out, cleanupOptions);
 });

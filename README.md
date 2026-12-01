@@ -18,6 +18,10 @@
 
 ## 安装依赖
 
+此 fork 的 `0.1.1` 安装包适配 DeepSeek Harness `0.2.2-rc.5`。在 Harness 的插件管理中选择本地 `dsh-watch-video-0.1.1.tgz`，安装后在对话里发送视频链接并请助手转写。已有字幕时需要可用的 `yt-dlp`；语音转写还需要 `ffmpeg` 和安装了 `faster-whisper` 的 Python。
+
+从源码生成安装包时，在仓库目录运行 `npm ci` 和 `npm pack`。
+
 需要 Node.js 20+、Python 3.10+、`yt-dlp` 和 `ffmpeg`。在项目目录运行：
 
 ```powershell

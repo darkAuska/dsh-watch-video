@@ -83,7 +83,7 @@ test('atomic artifact writes use same-directory UTF-8 temporary files', async ()
     assert.equal(path.dirname(calls[0][1]), dir); assert.notEqual(calls[0][1], target);
     assert.match(path.basename(calls[0][1]), /^\.[^/]+-[0-9a-f-]+\.tmp$/i);
   }
-  await fs.rm(dir, { recursive: true, force: true });
+  await fs.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
 });
 
 test('atomic artifact write preserves rename error and suppresses cleanup error', async () => {

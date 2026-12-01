@@ -2,7 +2,7 @@
     - id: dsh-watch-video
       name: dsh-watch-video
       config:
-        outputDir: "${DSH_HOME}/video-understand/jobs"
+        outputDir: !!js dshHomePath('video-understand', 'jobs')
         device: cuda
         computeType: int8_float16
         retentionDays: 30

@@ -43,7 +43,7 @@ test('job status is process-local and exposes only safe summaries', async () => 
   const completed = getJobStatus(jobId); assert.equal(completed.status, 'completed'); assert.equal(completed.phase, 'completed'); assert.equal(completed.progress, 100);
   assert.equal(JSON.stringify(completed).includes(out), false); assert.equal(JSON.stringify(completed).includes('Promise'), false);
   const missing = getJobStatus('00000000-0000-4000-8000-000000000000'); assert.equal(missing.found, false); assert.equal(missing.status, 'not_found');
-  await rm(out, { recursive: true, force: true });
+  await rm(out, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
 });
 
 test('rejects invalid resource configuration before starting a job', () => {
