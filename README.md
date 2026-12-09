@@ -2,79 +2,98 @@
 
 [English](README.en.md) | [完整中文文档](README.zh.md)
 
-面向 DeepSeek Harness 的字幕优先视频转录插件。优先读取字幕，字幕不可用时使用 faster-whisper `large-v3`。插件生成逐字稿和 SRT，Harness 可在读完逐字稿后保存中文复习笔记。
+在 DeepSeek Harness 里把网课、讲座和视频变成逐字稿、带时间戳的字幕和中文复习笔记。可以提交网页视频链接，也可以提交电脑上的视频或音频文件。
 
-## 核心能力
+## 功能
 
-- 支持网页视频链接，也支持电脑上已有的视频和音频文件。
-- 优先使用字幕。没有可读字幕时，提取音频并用 Whisper 转录。
-- 输出逐字稿 `transcript.txt` 和开头预览 `preview.md`。有时间戳时生成 `transcript.srt`。Harness 逐段读完后可保存 `summary.zh.md`。
-- 支持任务取消、状态查询、任务列表和转录并发限制。
-- 支持 Windows、Linux、macOS；任务超时会清理整个进程树。
-- 只保留转录所需音频与派生产物，不保留原视频。
-- DSH 重启后会按 `staleJobAfterMs` 将过期的 running 任务恢复为 `interrupted`，并清理不完整产物。默认阈值为 6 小时，异常心跳会保守跳过。
+- **转录网页和本地媒体。** 支持 HTTP(S) 视频链接、本地 MP4、MKV、MOV、WebM，以及 MP3、WAV 等音频文件。每次处理一个来源。
+- **优先使用现有字幕。** 网页链接通过 `yt-dlp` 获取字幕。本地媒体优先读取同目录的同名 `.srt` 或 `.vtt`，其次读取内嵌文字字幕。分片边界重复的字幕条目会按时间与正文去重。
+- **本机语音转写。** 找不到可用字幕时，提取音轨并使用 faster-whisper `large-v3` 转写。
+- **中文复习笔记。** Harness 逐段读取全文，检查覆盖范围，按段号补读遗漏或失败的段落，再保存正式总结。
+- **查看和取消任务。** 可以列出任务、查询状态及依赖下载进度，也可以取消正在运行的任务。
 
-子进程输出按流独立进行有界保留：`stdout` 保留前缀，`stderr` 保留末尾；限制按 UTF-8 字节计算，并持续 drain 两个流。超时、取消或输出超限会终止整个进程树，并返回有限的诊断信息。`maxOutputBytes` 优先于旧配置名 `outputLimitBytes`。
+## 安装
 
-## 安装与首次使用
+插件 `0.1.4` 适配 DeepSeek Harness `0.2.2-rc.5`。
 
-此 fork 的 `0.1.4` 适配 DeepSeek Harness `0.2.2-rc.5`。在 Harness 的「添加插件」窗口中粘贴下面的地址并点击安装。
+1. 在 Harness 左侧点 **插件**，再点 **添加插件**。
+2. 粘贴下方 Git 地址，点击 **安装**。也可以粘贴本地 `.tgz` 安装包的完整路径。
+3. 确认 `dsh-watch-video` 已启用。生成中文笔记需要 Harness 连接可用模型。
 
 ```text
 https://github.com/darkAuska/dsh-watch-video.git
 ```
 
-该窗口也接受本地 `dsh-watch-video-0.1.4.tgz` 的绝对路径。Windows x64（Windows 10/11，系统自带 tar.exe）可直接在 Harness 对话里发送「请用 dsh_watch_video 处理这个视频链接，读完整份逐字稿并总结重点」。插件配置已提供默认输出目录。
+Windows 10/11 x64 会按需准备媒体工具。首次自动准备语音转写环境时，会获取独立 Python 和约 3.1 GB 的模型权重，之后复用缓存。Linux、macOS 和其他 Windows 架构可按[手动安装说明](README.zh.md#其他平台与手动安装)准备依赖。
 
-首次处理网页链接时，插件按需获取 yt-dlp。处理本地媒体或提取音轨时按需获取 FFmpeg/FFprobe。有可读字幕就直接生成逐字稿；需要语音识别时才下载独立 Python、转写依赖和约 3.1 GB 的 large-v3 模型。下载期间可在 Harness 里要求「列出视频任务」，查看当前文件和百分比。下载完成后会复用当前用户的缓存。
+## 在 Harness 对话里怎么用
 
-显式配置的工具路径优先。Linux、macOS、Windows 其他架构或关闭自动安装时，请自行准备下述依赖。详见 [完整中文文档](README.zh.md)。
+### 网页视频
 
-从源码生成安装包时，在仓库目录依次运行 `npm ci`、`npm run build` 和 `npm pack`。修改 TypeScript 源码后，重新构建并提交 `dist/index.js`，使通过 GitHub 安装的版本也能获得改动。
+可以用这条公开 TED 视频试跑。把下面两行一起发给 Harness。
 
-从源码构建需要 Node.js 20+，语音转写需要 Python 3.10+。可以在项目目录运行这几条命令。
-
-```powershell
-npm install
-python -m pip install -r requirements.txt
-powershell -ExecutionPolicy Bypass -File scripts/bootstrap.ps1
-npm run doctor
+```text
+请用 dsh_watch_video 处理下面的视频。读完逐字稿，保存中文复习笔记，给重点标注时间，并返回逐字稿、字幕和笔记的路径。
+https://www.ted.com/talks/derek_sivers_how_to_start_a_movement
 ```
 
-首次真正使用 Whisper fallback 时，faster-whisper 会下载 `large-v3` 模型，需要数 GB 磁盘空间。测试和打包检查不会下载模型或访问真实站点。
+YouTube、哔哩哔哩等站点的视频链接可用同样方式提交，能否处理取决于 `yt-dlp` 能否获取对应视频的字幕或音频。
 
-## 处理本地视频
+### 本地视频或音频
 
-复制视频的完整路径，在 Harness 对话里发送这句话。
+用 Windows 的「复制文件地址」获取完整路径，再替换下面的例子。复制出来的双引号可以保留。
 
-> 请用 `dsh_watch_video` 处理本地文件 `D:\网课\第二讲.mp4`，生成带时间戳的逐字稿。
+```text
+请用 dsh_watch_video 处理本地文件 "D:\网课\第二讲.mp4"。读完整份逐字稿，把本章概念和例题整理成中文复习笔记，有时间戳的重点请标出时间。
+```
 
-Windows「复制文件地址」生成的双引号可以保留。插件先读取同目录的同名 `.srt` 或 `.vtt`，再尝试内嵌文字字幕，最后用 Whisper 转写音轨。网页视频填写 `url`，本地文件填写 `filePath`，每次提交一个来源。
+如果只需要转录，可以说「生成逐字稿和可用的 SRT 字幕」。网页链接对应工具参数 `url`，本地文件对应 `filePath`。
 
-## DSH 工具
+### 继续生成或补读笔记
 
-- `dsh_watch_video`：提交视频转录任务。
-- `dsh_watch_video_status`：查询单个任务状态。
-- `dsh_watch_video_list`：列出当前进程中的任务。
-- `dsh_watch_video_cancel`：取消运行中的任务。
-- `dsh_watch_video_read_transcript` 按段号读取逐字稿。每段成功返回后都有一份读取回执。
-- `dsh_watch_video_check_summary_coverage` 用回执检查缺段。补读后再次检查，通过时返回保存凭证。
-- `dsh_watch_video_save_summary` 校验全文读取凭证并保存中文复习笔记。
+已有逐字稿时，可以把工具返回的 `jobId` 发给 Harness，并让它检查全文覆盖情况、补读缺失段落，再保存笔记。每段成功读取后会返回回执，检查通过才能写入正式笔记。遇到始终读不到的段落，工具会提示 Harness 标明「部分总结」和缺失段号。详见[全文阅读与补读流程](README.zh.md#生成中文复习笔记)。
 
-任务查询和取消是当前 Node 进程内能力；DSH 重启后，旧 `jobId` 不再可查询。
+## 产物在哪里
 
-## 安全边界
+工具会返回文件路径。默认目录是 Harness 数据目录下的 `video-understand/jobs/<jobId>/`。
 
-网页地址采用 HTTP(S)，且不得含凭证和控制字符。本地输入采用媒体文件的完整路径。外部进程使用参数数组和 `shell: false`。请确认你对内容拥有访问、下载、转录和保存权限。
+| 文件 | 用途 |
+| --- | --- |
+| `transcript.txt` | 完整逐字稿，保留转录语言 |
+| `transcript.srt` | 有有效时间戳时生成的字幕文件，用于播放和定位 |
+| `preview.md` | 逐字稿开头的摘录 |
+| `summary.zh.md` | 通过全文覆盖检查后保存的中文复习笔记 |
+| `metadata.json` | 任务状态、来源和转录方式 |
+| `audio.wav`、`transcript.json` | Whisper 路径产生的音轨和结构化转写结果 |
 
-## 验证
+默认保留期限为 30 天，总容量阈值为 10 GiB。可以把要长期保留的笔记复制到自己的学习目录。详见[保留策略](README.zh.md#产物)。
+
+## 查看任务
+
+在 Harness 里说「列出视频任务」即可查看阶段和可用进度。也可以使用下列工具。
+
+| 工具 | 用途 |
+| --- | --- |
+| `dsh_watch_video` | 转录一个网页链接或本地媒体文件 |
+| `dsh_watch_video_status` | 用 `jobId` 查看单个任务状态 |
+| `dsh_watch_video_list` | 列出当前进程的任务 |
+| `dsh_watch_video_cancel` | 用 `jobId` 取消运行中的任务 |
+| `dsh_watch_video_read_transcript` | 按段号读取逐字稿，取得读取回执 |
+| `dsh_watch_video_check_summary_coverage` | 检查已读范围，返回缺失段号 |
+| `dsh_watch_video_save_summary` | 校验全文覆盖凭证并保存中文复习笔记 |
+
+状态查询和取消针对当前 Harness 进程。对磁盘上仍保留的已完成任务，可以用 `jobId` 重新阅读逐字稿。请确认你对所处理内容拥有访问、下载、转录和保存权限。
+
+## 从源码构建和验证
+
+使用 Node.js 20 或更高版本。在仓库根目录执行以下命令，最后一步会生成可在 Harness 安装的 `dsh-watch-video-0.1.4.tgz`。
 
 ```powershell
+npm ci
 npm test
 npm run typecheck
-npm run pack:check
 npm run verify:pack
-node scripts/doctor.mjs --files-only
+npm pack
 ```
 
-完整配置、产物协议、取消语义和平台边界见 [README.zh.md](README.zh.md)。
+`npm test` 会构建插件并执行测试。修改 TypeScript 后，应提交重新生成的 `dist/index.js`，供 GitHub 安装使用。更多依赖、配置和故障排查说明见[完整中文文档](README.zh.md)。

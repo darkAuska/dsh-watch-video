@@ -23,6 +23,15 @@ On Windows 10/11 x64, install the Git URL in Harness and submit a URL or local f
 
 For manual installation and other platforms: building from source needs Node.js 20+. Web links need `yt-dlp`, local files need `ffmpeg` and `ffprobe`, and speech recognition needs Python 3.10+ with `faster-whisper`. The first Whisper run downloads the `large-v3` model.
 
+## Quick start
+
+In Harness, open **Plugins**, select **Add plugin**, and install from `https://github.com/darkAuska/dsh-watch-video.git` or an absolute path to a local `.tgz` package. Enable the plugin and open a chat.
+
+- **Web video.** “Use `dsh_watch_video` to transcribe this link. Read the entire transcript and save Chinese review notes with timestamps.”
+- **Local media.** “Use `dsh_watch_video` to transcribe the local file `D:\Courses\lesson.mp4` and generate an SRT when timestamps are available.”
+
+Harness returns the output paths. The default location is `video-understand/jobs/<jobId>/` under the Harness home directory.
+
 ## Tools
 
 - `dsh_watch_video` accepts one `url` or one local `filePath`.

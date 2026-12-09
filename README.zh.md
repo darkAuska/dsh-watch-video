@@ -28,6 +28,8 @@
 
 配置输出目录，并可选设置 `ytDlpPath`、`pythonPath`、`transcribeScript`、前置参数、`device`、`computeType`、`timeoutMs`（默认 15 分钟）和 `outputLimitBytes`（每个输出流默认 1 MiB）。`staleJobAfterMs` 默认 6 小时，范围为 5 分钟至 7 天，仅据明确过期的 heartbeat 恢复遗留任务；`heartbeatIntervalMs` 默认 30 秒，范围为 1 秒至 1 小时。Whisper 回退使用 host 进程内 FIFO 队列，由 `maxConcurrentTranscriptions` 控制；字幕任务不进入该队列，排队等待会使用任务超时并及时失败释放。产物保留配置 `retentionDays` 默认 30 天（1–3650），`maxTotalBytes` 默认 10 GiB（1–100 GiB）；两者都必须是安全正整数。`run()` 保持 `shell: false`；超时或输出超限时会终止整个进程树：Windows 使用受控的 `taskkill.exe /PID /T /F`，Unix 使用 detached 进程组发送 `SIGKILL`，并保留子进程回退。URL 必须是 HTTP(S)，不得含凭据或控制字符。`maxConcurrentTranscriptions` 默认 1，范围 1–4。
 
+子进程输出以 UTF-8 字节计数，工具会持续读取两个流。超过限额时，诊断保留 `stdout` 的前部和 `stderr` 的尾部。超时、取消或输出超限都会终止整个进程树。`maxOutputBytes` 优先于旧配置名 `outputLimitBytes`。
+
 ## 产物
 
 每个任务写入 UUID 目录，包含 `metadata.json`、`transcript.txt` 和 `preview.md`。`preview.md` 是开头摘录。存在有效时间戳时生成 `transcript.srt`，缺少时间戳时在 `metadata.json` 中记录原因。Whisper 路径还保留 `audio.wav` 和 `transcript.json`。主工具返回 `jobId` 和产物路径，正文由阅读工具分段提供。
