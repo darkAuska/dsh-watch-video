@@ -72,6 +72,7 @@ function cleanCueText(lines) {
 export function parseSubtitleCues(source) {
     const lines = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
     const cues = [];
+    const seenCues = new Set();
     let index = 0;
     while (index < lines.length) {
         const line = lines[index].trim();
@@ -98,15 +99,25 @@ export function parseSubtitleCues(source) {
         const end = parseTimestamp(match[2]);
         const textLines = [];
         index++;
-        while (index < lines.length && lines[index].trim()) {
+        // Joined media fragments can omit the blank line before the next cue.
+        while (index < lines.length) {
+            const textLine = lines[index].trim();
+            if (!textLine || SUBTITLE_CUE.test(textLine))
+                break;
             textLines.push(lines[index]);
             index++;
         }
         const text = cleanCueText(textLines);
-        if (text)
-            cues.push({ start, end, text });
-        else if (end <= start)
-            throw new Error('invalid subtitle cue time range');
+        if (!text) {
+            if (end <= start)
+                throw new Error('invalid subtitle cue time range');
+            continue;
+        }
+        const key = JSON.stringify([start, end, text]);
+        if (seenCues.has(key))
+            continue;
+        seenCues.add(key);
+        cues.push({ start, end, text });
     }
     return cues;
 }
@@ -635,8 +646,9 @@ async function readRemoteSubtitles(url, limits, config, jobDir, options) {
     if (!subtitle)
         return undefined;
     const content = await fs.readFile(path.join(jobDir, subtitle.name), 'utf8');
-    const text = cleanSubtitle(content, path.extname(subtitle.name));
-    return text ? { text, segments: parseSubtitleCues(content) } : undefined;
+    const segments = parseSubtitleCues(content);
+    const text = segments.length ? segments.map((cue) => cue.text).join('\n') : cleanSubtitle(content, path.extname(subtitle.name));
+    return text ? { text, segments } : undefined;
 }
 export class FifoSemaphore {
     available;

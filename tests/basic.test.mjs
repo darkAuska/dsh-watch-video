@@ -180,12 +180,19 @@ function realAtomicOps() { return {
   unlink: (file) => fs.rm(file, { force: true })
 }; }
 
-test('fake subtitle pipeline adds yt-dlp limits and cleans temporary subtitles', async () => {
+test('remote subtitle pipeline deduplicates identical cues and preserves timed repeats', async () => {
   const out = await fs.mkdtemp(path.join(os.tmpdir(), 'dvu-'));
   const result = await understand({ url: 'https://example.test/video', summaryInstruction: 'focus' }, base(out));
   assert.deepEqual((await fs.readdir(result.jobDir)).sort(), ['metadata.json', 'summary.md', 'transcript.srt', 'transcript.txt']);
   assert.equal(JSON.parse(await fs.readFile(result.metadataPath, 'utf8')).srt.generated, true);
-  assert.match(await fs.readFile(result.srtPath, 'utf8'), /00:01:59,500 --> 02:00:00,125/);
+  assert.equal(await fs.readFile(result.transcriptPath, 'utf8'), 'Hello & fixture.\n中文第二行\nHello & fixture.\n中文第二行\nSecond line.');
+  const srt = await fs.readFile(result.srtPath, 'utf8');
+  assert.equal(srt.match(/-->/g).length, 3);
+  assert.deepEqual(parseSubtitleCues(srt), [
+    { start: 0, end: 2, text: 'Hello & fixture.\n中文第二行' },
+    { start: 2, end: 4, text: 'Hello & fixture.\n中文第二行' },
+    { start: 119.5, end: 7200.125, text: 'Second line.' },
+  ]);
   await fs.rm(out, { recursive: true, force: true });
 });
 

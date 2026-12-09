@@ -78,6 +78,7 @@ function cleanCueText(lines: string[]) {
 export function parseSubtitleCues(source: string): SubtitleCue[] {
   const lines = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
   const cues: SubtitleCue[] = [];
+  const seenCues = new Set<string>();
   let index = 0;
   while (index < lines.length) {
     const line = lines[index].trim();
@@ -88,10 +89,22 @@ export function parseSubtitleCues(source: string): SubtitleCue[] {
     if (!match) { index++; continue; }
     const start = parseTimestamp(match[1]); const end = parseTimestamp(match[2]);
     const textLines: string[] = []; index++;
-    while (index < lines.length && lines[index].trim()) { textLines.push(lines[index]); index++; }
+    // Joined media fragments can omit the blank line before the next cue.
+    while (index < lines.length) {
+      const textLine = lines[index].trim();
+      if (!textLine || SUBTITLE_CUE.test(textLine)) break;
+      textLines.push(lines[index]);
+      index++;
+    }
     const text = cleanCueText(textLines);
-    if (text) cues.push({ start, end, text });
-    else if (end <= start) throw new Error('invalid subtitle cue time range');
+    if (!text) {
+      if (end <= start) throw new Error('invalid subtitle cue time range');
+      continue;
+    }
+    const key = JSON.stringify([start, end, text]);
+    if (seenCues.has(key)) continue;
+    seenCues.add(key);
+    cues.push({ start, end, text });
   }
   return cues;
 }
@@ -520,8 +533,9 @@ async function readRemoteSubtitles(url: string, limits: string[], config: any, j
   const subtitle = selectSubtitle(names.map((name) => ({ name, manual: !/\.auto\./i.test(name), language: name.match(/\.([A-Za-z]{2,}(?:-[A-Za-z0-9]+)?)\.(?:vtt|srt)$/i)?.[1] })), config.language);
   if (!subtitle) return undefined;
   const content = await fs.readFile(path.join(jobDir, subtitle.name), 'utf8');
-  const text = cleanSubtitle(content, path.extname(subtitle.name));
-  return text ? { text, segments: parseSubtitleCues(content) } : undefined;
+  const segments = parseSubtitleCues(content);
+  const text = segments.length ? segments.map((cue) => cue.text).join('\n') : cleanSubtitle(content, path.extname(subtitle.name));
+  return text ? { text, segments } : undefined;
 }
 type SemaphoreWaiter = { resolve: (release: () => void) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout; signal?: AbortSignal; onAbort?: () => void; settled: boolean };
 
