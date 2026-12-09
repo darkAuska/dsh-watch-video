@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -15,7 +16,7 @@ test('registers strict video job tool contracts', async () => {
   assert.doesNotThrow(() => defineTool(cancel));
   assert.throws(() => cancel.execute({ jobId: '00000000-0000-4000-8000-000000000000', extra: true }), /only allow jobId/);
   const registered = []; assert.doesNotThrow(() => apply({ tools: { register: (tool) => registered.push(tool) } }, {}));
-  assert.deepEqual(registered.map((tool) => tool.name), ['dsh_watch_video', 'dsh_watch_video_cancel', 'dsh_watch_video_status', 'dsh_watch_video_list']);
+  assert.deepEqual(registered.map((tool) => tool.name), ['dsh_watch_video', 'dsh_watch_video_cancel', 'dsh_watch_video_status', 'dsh_watch_video_list', 'dsh_watch_video_read_transcript', 'dsh_watch_video_check_summary_coverage', 'dsh_watch_video_save_summary']);
   const status = registered.find((tool) => tool.name === 'dsh_watch_video_status');
   assert.deepEqual(Object.keys(status.parameters.properties), ['jobId']);
   assert.deepEqual(status.parameters.required, ['jobId']);
@@ -25,6 +26,73 @@ test('registers strict video job tool contracts', async () => {
   const list = registered.find((tool) => tool.name === 'dsh_watch_video_list');
   assert.deepEqual(Object.keys(list.parameters.properties), []);
   await assert.rejects(() => list.execute({ extra: true }), /must be empty/);
+});
+
+test('summary review recovers a missing middle section and requires verified coverage', async (t) => {
+  const outputDir = await mkdtemp(path.join(os.tmpdir(), 'dsh-video-summary-'));
+  t.after(() => rm(outputDir, { recursive: true, force: true }));
+  const jobId = randomUUID();
+  const jobDir = path.join(outputDir, jobId);
+  const transcriptPath = path.join(jobDir, 'transcript.txt');
+  const transcript = '甲'.repeat(5999) + '🎓' + '中段内容'.repeat(1700) + '\n最后的结论';
+  await mkdir(jobDir);
+  await writeFile(transcriptPath, transcript);
+  await writeFile(path.join(jobDir, 'metadata.json'), JSON.stringify({ jobId, status: 'completed', summaryInstruction: '解释结尾' }));
+  const registered = new Map();
+  apply({ tools: { register: (tool) => registered.set(tool.name, tool) } }, { outputDir });
+  const read = registered.get('dsh_watch_video_read_transcript');
+  const check = registered.get('dsh_watch_video_check_summary_coverage');
+  const save = registered.get('dsh_watch_video_save_summary');
+  const session = { agent: { id: 'summary-session' }, signal: new AbortController().signal };
+  const summaryMarkdown = '# 中文复习笔记\n\n开头、中段和结尾。';
+  assert.deepEqual(await check.execute({ jobId }, session), { totalSections: 3, missingSections: [1, 2, 3], coverageToken: null });
+  const first = await read.execute({ jobId }, session);
+  assert.equal(first.section, 1);
+  assert.equal(first.totalSections, 3);
+  assert.equal(first.endOffset, 5999);
+  assert.equal(first.summaryInstruction, '解释结尾');
+  await assert.rejects(read.execute({ jobId, section: 2 }, { ...session, signal: AbortSignal.abort() }), { name: 'AbortError' });
+  const last = await read.execute({ jobId, section: 3 }, session);
+  assert.equal(last.endOffset, last.totalCharacters);
+  const forgedReceipt = '2' + first.receipt.slice(first.receipt.indexOf('.'));
+  const incomplete = await check.execute({ jobId, receipts: [first.receipt, last.receipt, last.receipt, forgedReceipt] }, session);
+  assert.deepEqual(incomplete, { totalSections: 3, missingSections: [2], coverageToken: null });
+  await assert.rejects(save.execute({ jobId, coverageToken: last.receipt, summaryMarkdown }, session), /Full transcript coverage/);
+  await assert.rejects(readFile(path.join(jobDir, 'summary.zh.md')), { code: 'ENOENT' });
+  const recovered = await read.execute({ jobId, section: incomplete.missingSections[0] }, session);
+  assert.equal(first.text + recovered.text + last.text, transcript);
+  assert.deepEqual(await read.execute({ jobId, section: 2 }, session), recovered);
+  const receipts = [first.receipt, last.receipt, recovered.receipt];
+  const complete = await check.execute({ jobId, receipts }, session);
+  assert.deepEqual(complete.missingSections, []);
+  assert.ok(complete.coverageToken);
+  const otherSession = { ...session, agent: { id: 'other-session' } };
+  assert.deepEqual((await check.execute({ jobId, receipts }, otherSession)).missingSections, [1, 2, 3]);
+  const saveArgs = { jobId, coverageToken: complete.coverageToken, summaryMarkdown };
+  await assert.rejects(save.execute(saveArgs, otherSession), /Full transcript coverage/);
+  const result = await save.execute(saveArgs, session);
+  assert.equal(await readFile(result.summaryPath, 'utf8'), summaryMarkdown + '\n');
+  await writeFile(transcriptPath, '乙' + transcript.slice(1));
+  assert.deepEqual((await check.execute({ jobId, receipts }, session)).missingSections, [1, 2, 3]);
+  await assert.rejects(save.execute(saveArgs, session), /Full transcript coverage/);
+  assert.equal(await readFile(result.summaryPath, 'utf8'), summaryMarkdown + '\n');
+});
+
+test('the review tool returns aligned timestamps for a normal subtitle-first job', async (t) => {
+  const outputDir = await mkdtemp(path.join(os.tmpdir(), 'dsh-video-timed-review-'));
+  t.after(() => rm(outputDir, { recursive: true, force: true }));
+  const config = { outputDir, ytDlpPath: process.execPath, ytDlpPrefixArgs: [path.resolve('tests/fake-ytdlp.mjs')] };
+  const tools = new Map();
+  apply({ tools: { register: (tool) => tools.set(tool.name, tool) } }, config);
+  const session = { agent: { id: 'timed-review' }, signal: new AbortController().signal };
+  const result = await tools.get('dsh_watch_video').execute({ url: 'https://example.test/video' }, session);
+  const review = await tools.get('dsh_watch_video_read_transcript').execute({ jobId: result.jobId }, session);
+  assert.match(review.text, /\[00:00:00,000 – 00:00:02,000\] Hello/);
+  assert.match(review.text, /Second line\.$/);
+  assert.equal(review.totalSections, 1);
+  const coverage = await tools.get('dsh_watch_video_check_summary_coverage').execute({ jobId: result.jobId, receipts: [review.receipt] }, session);
+  assert.deepEqual(coverage.missingSections, []);
+  assert.ok(coverage.coverageToken);
 });
 
 test('job status is process-local and exposes only safe summaries', async () => {

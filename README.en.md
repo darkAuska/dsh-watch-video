@@ -2,14 +2,14 @@
 
 [中文文档](README.md) | [Full Chinese documentation](README.zh.md)
 
-Subtitle-first video transcription for DeepSeek Harness. It uses subtitles when available, falls back to faster-whisper `large-v3`, and writes transcript, SRT, summary, and metadata artifacts without retaining the original video.
+Subtitle-first video transcription for DeepSeek Harness. It uses subtitles when available, falls back to faster-whisper `large-v3`, and writes transcript, SRT, preview, and metadata artifacts. Harness can save Chinese review notes after reading the entire transcript.
 
 ## Features
 
 - HTTP(S) video input through `yt-dlp`.
 - Local video and audio through an absolute `filePath`, with same-name SRT/VTT files and embedded text subtitles preferred before Whisper.
 - Subtitle-first processing with Whisper fallback.
-- SRT, text, JSON, Markdown summary, and metadata artifacts.
+- SRT, text, JSON, Markdown preview, and metadata artifacts. Completed review notes are saved separately to `summary.zh.md`.
 - Cancellable jobs with status and list tools.
 - Windows, Linux, and macOS support with process-tree cleanup.
 - No external LLM calls and no original-video retention.
@@ -29,6 +29,9 @@ For manual installation and other platforms: building from source needs Node.js 
 - `dsh_watch_video_status`
 - `dsh_watch_video_list`
 - `dsh_watch_video_cancel`
+- `dsh_watch_video_read_transcript` reads transcript sections by number and returns a receipt for each. A failed section can be retried by its number.
+- `dsh_watch_video_check_summary_coverage` identifies missing sections from the collected receipts. Retry those sections and check again to get a `coverageToken`.
+- `dsh_watch_video_save_summary` saves the Chinese Markdown notes after validating full transcript coverage for the current session and transcript.
 
 ## Verification
 

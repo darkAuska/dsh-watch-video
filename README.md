@@ -2,13 +2,13 @@
 
 [English](README.en.md) | [完整中文文档](README.zh.md)
 
-面向 DeepSeek Harness 的字幕优先视频转录插件。优先读取字幕；字幕不可用时使用 faster-whisper `large-v3`，并生成摘要与 SRT。插件不调用外部 LLM，也不保留原视频。
+面向 DeepSeek Harness 的字幕优先视频转录插件。优先读取字幕，字幕不可用时使用 faster-whisper `large-v3`。插件生成逐字稿和 SRT，Harness 可在读完逐字稿后保存中文复习笔记。
 
 ## 核心能力
 
 - 支持网页视频链接，也支持电脑上已有的视频和音频文件。
 - 优先使用字幕。没有可读字幕时，提取音频并用 Whisper 转录。
-- 输出 `transcript.txt`、`transcript.json`、`transcript.srt`、`summary.md` 和 `metadata.json`。
+- 输出逐字稿 `transcript.txt` 和开头预览 `preview.md`。有时间戳时生成 `transcript.srt`。Harness 逐段读完后可保存 `summary.zh.md`。
 - 支持任务取消、状态查询、任务列表和转录并发限制。
 - 支持 Windows、Linux、macOS；任务超时会清理整个进程树。
 - 只保留转录所需音频与派生产物，不保留原视频。
@@ -57,6 +57,9 @@ Windows「复制文件地址」生成的双引号可以保留。插件先读取�
 - `dsh_watch_video_status`：查询单个任务状态。
 - `dsh_watch_video_list`：列出当前进程中的任务。
 - `dsh_watch_video_cancel`：取消运行中的任务。
+- `dsh_watch_video_read_transcript` 按段号读取逐字稿。每段成功返回后都有一份读取回执。
+- `dsh_watch_video_check_summary_coverage` 用回执检查缺段。补读后再次检查，通过时返回保存凭证。
+- `dsh_watch_video_save_summary` 校验全文读取凭证并保存中文复习笔记。
 
 任务查询和取消是当前 Node 进程内能力；DSH 重启后，旧 `jobId` 不再可查询。
 

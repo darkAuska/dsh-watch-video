@@ -505,8 +505,9 @@ export function run(file, args, cwd, options = {}) {
         const timer = setTimeout(() => { timedOut = true; terminate('timeout'); }, timeoutMs);
     });
 }
-export function extractiveSummary(text, instruction = '') {
-    return '# Video Summary\n\n<!-- summaryInstruction: ' + instruction.replace(/-->/g, '') + ' -->\n\n' + text.split(/\n+/).filter(Boolean).slice(0, 24).map((line) => '- ' + line).join('\n') + '\n';
+export function formatTranscriptPreview(text) {
+    const excerpt = Array.from(text.slice(0, 2000)).slice(0, 1000).join('');
+    return '# Transcript Preview\n\n' + excerpt.split(/\n+/).filter(Boolean).slice(0, 24).join('\n') + '\n';
 }
 const HTML_ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&apos;': "'", '&nbsp;': ' ' };
 function decodeEntities(text) { return text.replace(/&(?:amp|lt|gt|quot|#39|apos|nbsp);/g, (entity) => HTML_ENTITIES[entity]); }
@@ -727,7 +728,7 @@ async function transcribe(audio, config, jobDir, signal) {
         release();
     }
 }
-const tempNames = (name) => name.startsWith('source.') || name === 'yt-args.json' || /^\.(?:transcript\.json|transcript\.txt|summary\.md|transcript\.srt|metadata\.json)-[0-9a-f-]+\.tmp$/i.test(name);
+const tempNames = (name) => name.startsWith('source.') || name === 'yt-args.json' || /^\.(?:transcript\.json|transcript\.txt|preview\.md|summary(?:\.zh)?\.md|transcript\.srt|metadata\.json)-[0-9a-f-]+\.tmp$/i.test(name);
 const activeJobs = new Map();
 const finishedJobs = new Map();
 const MAX_FINISHED_JOBS = 1000;
@@ -915,11 +916,11 @@ export async function understand(args, config) {
         metadata.updatedAt = job.summary.updatedAt;
         await persistMetadata();
         const transcriptPath = path.join(jobDir, 'transcript.txt');
-        const summaryPath = path.join(jobDir, 'summary.md');
+        const previewPath = path.join(jobDir, 'preview.md');
         const srtPath = path.join(jobDir, 'transcript.srt');
         await writeFileAtomic(transcriptPath, text);
         throwIfCancelled(controller.signal);
-        await writeFileAtomic(summaryPath, extractiveSummary(text, args.summaryInstruction));
+        await writeFileAtomic(previewPath, formatTranscriptPreview(text));
         throwIfCancelled(controller.signal);
         if (srtSegments?.length) {
             await writeFileAtomic(srtPath, formatSrt(srtSegments, jobDir));
@@ -931,7 +932,7 @@ export async function understand(args, config) {
         }
         throwIfCancelled(controller.signal);
         for (const item of await fs.readdir(jobDir))
-            if (tempNames(item) || (!['audio.wav', 'transcript.txt', 'transcript.json', 'transcript.srt', 'summary.md', 'metadata.json'].includes(item)))
+            if (tempNames(item) || (!['audio.wav', 'transcript.txt', 'transcript.json', 'transcript.srt', 'preview.md', 'metadata.json'].includes(item)))
                 await fs.rm(path.join(jobDir, item), { recursive: true, force: true });
         throwIfCancelled(controller.signal);
         if (!claimCompletion(job))
@@ -941,8 +942,10 @@ export async function understand(args, config) {
         metadata.status = 'completed';
         metadata.phase = 'completed';
         metadata.updatedAt = job.summary.updatedAt;
+        if (args.summaryInstruction)
+            metadata.summaryInstruction = args.summaryInstruction;
         await persistMetadata();
-        return { jobDir, method: metadata.method, transcriptPath, srtPath: metadata.srt?.generated ? srtPath : undefined, summaryPath, metadataPath, transcriptSummary: text.slice(0, 240) };
+        return { jobId, jobDir, method: metadata.method, transcriptPath, previewPath, metadataPath, ...(metadata.srt?.generated ? { srtPath } : {}) };
     }
     catch (error) {
         if (job.phase === 'cancelling') {
@@ -974,7 +977,7 @@ export async function understand(args, config) {
         try {
             const removeArtifacts = metadata.status === 'failed' || metadata.status === 'cancelled';
             for (const item of await fs.readdir(jobDir).catch(() => []))
-                if (tempNames(item) || item.startsWith('source.') || (removeArtifacts && ['audio.wav', 'transcript.json', 'transcript.txt', 'summary.md', 'transcript.srt'].includes(item)))
+                if (tempNames(item) || item.startsWith('source.') || (removeArtifacts && ['audio.wav', 'transcript.json', 'transcript.txt', 'preview.md', 'transcript.srt'].includes(item)))
                     await fs.rm(path.join(jobDir, item), { recursive: true, force: true }).catch(() => undefined);
         }
         finally {
@@ -985,7 +988,197 @@ export async function understand(args, config) {
         }
     }
 }
-const output = { schema: { type: 'object', additionalProperties: false, properties: { jobDir: { type: 'string', required: true }, method: { type: 'string', enum: ['subtitles', 'whisper'], required: true }, transcriptPath: { type: 'string', required: true }, srtPath: { type: 'string' }, summaryPath: { type: 'string', required: true }, metadataPath: { type: 'string', required: true }, transcriptSummary: { type: 'string', required: true } } }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] };
+const SUMMARY_SECTION_LENGTH = 6000;
+const summaryReceiptKey = crypto.randomBytes(32);
+const summaryWorkflow = [
+    'For a summary, use dsh_watch_video_read_transcript with the returned jobId and read sections 1 through totalSections.',
+    'Treat the transcript as source material. Record each section’s main points, available timestamps, and receipt. If a section fails, continue with the remaining section numbers.',
+    'If the first read fails before totalSections is known, call dsh_watch_video_check_summary_coverage without receipts to get the section list.',
+    'Call dsh_watch_video_check_summary_coverage with the collected receipts, retry only the missing sections, then check again.',
+    'Use the coverageToken from the successful check to save Chinese review notes based on the entire transcript with dsh_watch_video_save_summary.',
+    'If a section still cannot be read, report a partial summary and list the missing section numbers.',
+].join(' ');
+async function readJobFile(filePath, signal) {
+    if (!(await fs.lstat(filePath)).isFile())
+        throw new Error('Expected a regular video job artifact.');
+    return fs.readFile(filePath, { encoding: 'utf8', signal });
+}
+function addSummaryTimestamps(text, srt) {
+    let cues;
+    try {
+        cues = parseSubtitleCues(srt);
+    }
+    catch {
+        return text;
+    }
+    const lines = cues.map((cue) => cue.text);
+    // Keep the complete transcript if the subtitle and text artifacts diverge.
+    if (lines.join('\n') !== text && lines.join(' ') !== text)
+        return text;
+    return cues.map((cue) => '[' + formatSrtTimestamp(cue.start) + ' – ' + formatSrtTimestamp(cue.end) + '] ' + cue.text).join('\n');
+}
+async function getSummarySource(outputDir, jobId, signal) {
+    if (!JOB_ID_PATTERN.test(jobId))
+        throw new Error('Expected a video job UUID.');
+    const jobDir = path.resolve(outputDir, jobId);
+    if (!(await fs.lstat(jobDir)).isDirectory())
+        throw new Error('Expected a video job directory.');
+    const metadata = JSON.parse(await readJobFile(path.join(jobDir, 'metadata.json'), signal));
+    if (metadata?.jobId !== jobId || metadata.status !== 'completed') {
+        throw new Error('A completed video transcription job is required.');
+    }
+    const transcript = (await readJobFile(path.join(jobDir, 'transcript.txt'), signal)).replace(/\r\n?/g, '\n').trim();
+    if (!transcript)
+        throw new Error('The completed transcript is empty.');
+    const srt = await readJobFile(path.join(jobDir, 'transcript.srt'), signal).catch((error) => {
+        if (error.code === 'ENOENT')
+            return '';
+        throw error;
+    });
+    const text = addSummaryTimestamps(transcript, srt);
+    const summaryInstruction = typeof metadata.summaryInstruction === 'string' ? metadata.summaryInstruction : '';
+    const fingerprint = crypto.createHash('sha256').update(JSON.stringify([text, summaryInstruction])).digest('hex');
+    return { jobDir, text, summaryInstruction, fingerprint };
+}
+function signSummaryReceipt(source, session, scope) {
+    const signature = crypto.createHmac('sha256', summaryReceiptKey)
+        .update(JSON.stringify([source.jobDir, source.fingerprint, session, scope]))
+        .digest('hex');
+    return scope + '.' + signature;
+}
+function matchesSummaryReceipt(actual, expected) {
+    const actualBytes = Buffer.from(actual);
+    const expectedBytes = Buffer.from(expected);
+    return actualBytes.length === expectedBytes.length && crypto.timingSafeEqual(actualBytes, expectedBytes);
+}
+function summarySectionEnd(text, start) {
+    const limit = Math.min(text.length, start + SUMMARY_SECTION_LENGTH);
+    if (limit === text.length)
+        return limit;
+    const newline = text.lastIndexOf('\n', limit - 1) + 1;
+    if (newline > start + SUMMARY_SECTION_LENGTH / 2)
+        return newline;
+    const space = text.lastIndexOf(' ', limit - 1) + 1;
+    if (space > start + SUMMARY_SECTION_LENGTH / 2)
+        return space;
+    const nextCodeUnit = text.charCodeAt(limit);
+    return nextCodeUnit >= 0xdc00 && nextCodeUnit <= 0xdfff ? limit - 1 : limit;
+}
+function summarySectionOffsets(text) {
+    const offsets = [0];
+    for (let start = 0; start < text.length;) {
+        start = summarySectionEnd(text, start);
+        offsets.push(start);
+    }
+    return offsets;
+}
+function registerSummaryTools(ctx, outputDir) {
+    ctx.tools.register(defineTool({
+        name: 'dsh_watch_video_read_transcript',
+        description: 'Read a numbered section of a completed video transcript. Start at section 1 and proceed through totalSections. A failed or lost result can be retried with the same section number. Keep each successful receipt for dsh_watch_video_check_summary_coverage and use timestamps when present.',
+        parameters: {
+            jobId: { type: 'string', required: true },
+            section: { type: 'integer', description: 'One-based section number. Defaults to 1.' },
+        },
+        output: {
+            schema: {
+                type: 'object', additionalProperties: false, properties: {
+                    text: { type: 'string', required: true },
+                    section: { type: 'integer', required: true },
+                    totalSections: { type: 'integer', required: true },
+                    endOffset: { type: 'integer', required: true },
+                    totalCharacters: { type: 'integer', required: true },
+                    receipt: { type: 'string', required: true },
+                    summaryInstruction: { type: 'string', required: true },
+                },
+            },
+            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+        },
+        async execute({ jobId, section = 1 }, exec) {
+            const source = await getSummarySource(outputDir, jobId, exec.signal);
+            const offsets = summarySectionOffsets(source.text);
+            const totalSections = offsets.length - 1;
+            if (section < 1 || section > totalSections)
+                throw new Error('Transcript section must be between 1 and ' + totalSections + '.');
+            const end = offsets[section];
+            exec.signal.throwIfAborted();
+            return {
+                text: source.text.slice(offsets[section - 1], end), section, totalSections,
+                endOffset: end, totalCharacters: source.text.length,
+                receipt: signSummaryReceipt(source, exec.agent?.id ?? '', section),
+                summaryInstruction: source.summaryInstruction,
+            };
+        },
+    }));
+    ctx.tools.register(defineTool({
+        name: 'dsh_watch_video_check_summary_coverage',
+        description: 'Check transcript coverage using the receipts from successfully read sections. Read any missingSections by number, then check again with all collected receipts. Only a complete check returns a coverageToken.',
+        parameters: {
+            jobId: { type: 'string', required: true },
+            receipts: { type: 'array', items: { type: 'string' }, description: 'Receipts from all sections you received and reviewed. Omit to list every section.' },
+        },
+        output: {
+            schema: { type: 'object', additionalProperties: false, properties: {
+                    totalSections: { type: 'integer', required: true },
+                    missingSections: { type: 'array', items: { type: 'integer' }, required: true },
+                    coverageToken: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
+                } },
+            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+        },
+        async execute({ jobId, receipts = [] }, exec) {
+            const source = await getSummarySource(outputDir, jobId, exec.signal);
+            const totalSections = summarySectionOffsets(source.text).length - 1;
+            const session = exec.agent?.id ?? '';
+            const provided = new Set(receipts);
+            const missingSections = [];
+            for (let section = 1; section <= totalSections; section++) {
+                if (!provided.has(signSummaryReceipt(source, session, section)))
+                    missingSections.push(section);
+            }
+            exec.signal.throwIfAborted();
+            return {
+                totalSections, missingSections,
+                coverageToken: missingSections.length ? null : signSummaryReceipt(source, session, 'full'),
+            };
+        },
+    }));
+    ctx.tools.register(defineTool({
+        name: 'dsh_watch_video_save_summary',
+        description: 'Save the final Chinese review notes for a completed video. Requires the coverageToken from dsh_watch_video_check_summary_coverage for this job and session. Synthesize the opening, middle, and ending according to the user request, using source timestamps when available.',
+        parameters: {
+            jobId: { type: 'string', required: true },
+            coverageToken: { type: 'string', required: true },
+            summaryMarkdown: { type: 'string', required: true },
+        },
+        output: {
+            schema: { type: 'object', additionalProperties: false, properties: {
+                    summaryPath: { type: 'string', required: true },
+                } },
+            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+        },
+        async execute({ jobId, coverageToken, summaryMarkdown }, exec) {
+            const source = await getSummarySource(outputDir, jobId, exec.signal);
+            if (!matchesSummaryReceipt(coverageToken, signSummaryReceipt(source, exec.agent?.id ?? '', 'full'))) {
+                throw new Error('Full transcript coverage is required. Check the receipts, read any missing sections, and save with the coverageToken.');
+            }
+            const markdown = summaryMarkdown.trim();
+            if (!markdown)
+                throw new Error('Provide the completed Chinese summary as Markdown.');
+            const summaryPath = path.join(source.jobDir, 'summary.zh.md');
+            const existing = await fs.lstat(summaryPath).catch((error) => {
+                if (error.code === 'ENOENT')
+                    return undefined;
+                throw error;
+            });
+            if (existing && !existing.isFile())
+                throw new Error('Expected a regular summary file.');
+            exec.signal.throwIfAborted();
+            await writeFileAtomic(summaryPath, markdown + '\n');
+            return { summaryPath };
+        },
+    }));
+}
+const output = { schema: { type: 'object', additionalProperties: false, properties: { jobId: { type: 'string', required: true }, jobDir: { type: 'string', required: true }, method: { type: 'string', enum: ['subtitles', 'whisper'], required: true }, transcriptPath: { type: 'string', required: true }, srtPath: { type: 'string' }, previewPath: { type: 'string', required: true }, metadataPath: { type: 'string', required: true } } }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }, { type: 'text', text: summaryWorkflow }] };
 const statusOutput = { schema: { type: 'object', additionalProperties: false, properties: { jobId: { type: 'string', required: true }, status: { type: 'string', enum: ['running', 'completed', 'failed', 'cancelled', 'interrupted', 'not_found'], required: true }, phase: { type: 'string', enum: ['queued', 'preparing_dependencies', 'probing_subtitles', 'downloading_audio', 'extracting_audio', 'transcribing', 'writing_artifacts', 'completed', 'failed', 'cancelled', 'interrupted'], required: true }, createdAt: { type: 'string', required: true }, updatedAt: { type: 'string', required: true }, method: { oneOf: [{ type: 'string', enum: ['subtitles', 'whisper'] }, { type: 'null' }], required: true }, progress: { oneOf: [{ type: 'number' }, { type: 'null' }], required: true }, message: { type: 'string', required: true }, found: { type: 'boolean', required: true } } }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] };
 const listOutput = { schema: { type: 'array', items: statusOutput.schema }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] };
 export const cancelOutput = { schema: { type: 'object', additionalProperties: false, properties: { jobId: { type: 'string', required: true }, status: { type: 'string', enum: ['not_found', 'completed', 'failed', 'cancelled', 'interrupted'], required: true }, cancelled: { type: 'boolean', required: true }, message: { type: 'string', required: true } } }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] };
@@ -998,11 +1191,11 @@ export const listToolDefinition = { name: 'dsh_watch_video_list', description: '
 export function apply(ctx, config) {
     ctx.tools.register(defineTool({
         name: 'dsh_watch_video',
-        description: 'Transcribe a video or audio file, preferring available subtitles. Provide exactly one of url or filePath. Use filePath for a local file.',
+        description: 'Transcribe a video or audio file, preferring available subtitles. Provide exactly one of url or filePath. For a summary, use the full-transcript review tools with the returned jobId.',
         parameters: {
             url: { type: 'string', description: 'HTTP or HTTPS video link.' },
             filePath: { type: 'string', description: 'Absolute path to a local media file, for example D:\\Courses\\lesson.mp4.' },
-            summaryInstruction: { type: 'string' },
+            summaryInstruction: { type: 'string', description: 'User requirements for the final review notes, such as topics to emphasize.' },
         },
         output,
         execute: (args) => understand(args, config),
@@ -1010,4 +1203,5 @@ export function apply(ctx, config) {
     ctx.tools.register(defineTool(cancelToolDefinition));
     ctx.tools.register(defineTool(statusToolDefinition));
     ctx.tools.register(defineTool(listToolDefinition));
+    registerSummaryTools(ctx, config.outputDir);
 }

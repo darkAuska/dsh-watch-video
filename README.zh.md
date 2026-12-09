@@ -1,6 +1,6 @@
 # dsh-watch-video
 
-面向 DeepSeek Harness 的字幕优先视频转录插件，使用确定性抽取式 Markdown 总结。网页视频通过 `yt-dlp` 获取。找不到可用字幕时，语音转写由 faster-whisper 的 `large-v3` 在本机完成。
+面向 DeepSeek Harness 的字幕优先视频转录插件。网页视频通过 `yt-dlp` 获取。找不到可用字幕时，由本机的 faster-whisper `large-v3` 转写音轨。Harness 逐段阅读逐字稿后可保存中文复习笔记。
 
 ## 本地文件
 
@@ -30,15 +30,26 @@
 
 ## 产物
 
-每个任务写入 UUID 目录，包含 `metadata.json`、`transcript.txt`、`summary.md`；存在有效时间戳时还会生成 `transcript.srt`。该文件是 UTF-8 编码的 SubRip 字幕，时间格式为 `HH:MM:SS,mmm --> HH:MM:SS,mmm`，适合字幕播放器和后续编辑；如果没有有效时间戳，则不会生成 SRT，并会在 `metadata.json` 中记录原因。Whisper 模式还包含 `audio.wav` 与 `transcript.json`。工具只返回产物路径和短摘要，不把完整 transcript 塞进工具返回。不会保留原视频文件。
+每个任务写入 UUID 目录，包含 `metadata.json`、`transcript.txt` 和 `preview.md`。`preview.md` 是开头摘录。存在有效时间戳时生成 `transcript.srt`，缺少时间戳时在 `metadata.json` 中记录原因。Whisper 路径还保留 `audio.wav` 和 `transcript.json`。主工具返回 `jobId` 和产物路径，正文由阅读工具分段提供。
 
 产物会先在目标目录写入完整 UTF-8 临时文件，再优先使用 `rename` 替换。Unix-like 系统在目标已存在时提供预期的原子替换；Windows 可能因目标已存在而拒绝 `rename`，此时插件使用兼容性的 `copyFile` 回退，但由于 Node 未公开 Windows `ReplaceFileW` 接口，不宣称严格原子覆盖。如果替换失败，插件不会先删除原目标，并会返回原始错误。
 
 每次新任务开始前都会执行保留策略。清理会跳过当前任务、`metadata.json` 状态为 `running` 的任务、metadata 缺失或 jobId 不匹配的目录，以及 outputDir 直接子项中的符号链接。先删除超过 `retentionDays` 的已完成/失败任务；如果剩余产物总大小超过 `maxTotalBytes`，再按任务目录修改时间从旧到新删除可清理任务，直到低于上限。清理只处理 `outputDir` 直接下的任务目录，不跟随符号链接，也不会删除 outputDir 外部目标。
 
+## 生成中文复习笔记
+
+在 Harness 中可以说「用 `dsh_watch_video` 处理这个视频，读完逐字稿并保存中文复习笔记，给每个重点标注对应时间」。
+
+1. `dsh_watch_video` 返回 `jobId`。可通过 `summaryInstruction` 指定要解释的内容。
+2. `dsh_watch_video_read_transcript` 从第一段读到 `totalSections`，记录每段的要点、可用时间和读取回执。某一段读取失败时，可以先继续读后面的段落。第一段就失败时，可在提交回执前调用覆盖检查获取全部段号。
+3. 用 `dsh_watch_video_check_summary_coverage` 提交已收集的回执。工具返回缺失段号。按段号补读，把新回执加进去，再检查一次。如果还有读不了的段落，在对话中标明「部分总结」和缺失段号。
+4. 全文通过检查后，Harness 用返回的 `coverageToken` 调用 `dsh_watch_video_save_summary`，保存 `summary.zh.md`。回执与凭证绑定当前会话和逐字稿内容。会话变化、逐字稿变化或 Harness 重启后，可以重新读取。
+
+凭证校验保证每一段正文都已经由阅读工具返回。总结是否准确、取舍是否合理，由 Harness 的模型输出决定。已经完成的旧转录任务也可以用 `jobId` 重新阅读并保存复习笔记。
+
 ## 取消任务
 
-使用 `dsh_watch_video_cancel` 并传入运行中任务的 `jobId`。取消能力只在当前 Node 进程内有效：只能取消当前进程注册的任务，`metadata.json` 不保存进程对象。正在运行的 yt-dlp 或 Whisper 会在 Windows 上通过 `taskkill.exe /PID /T /F` 终止进程树，在 Unix 上终止 detached 进程组；等待转录槽位的任务会从 FIFO 队列移除且不占用槽位。取消工具会等待清理完成，metadata 最终记录 `status: cancelled` 和用户取消原因，并清除媒体、transcript、summary、SRT 半成品及临时文件。已完成或已失败任务不会被后续取消请求再次终止。
+使用 `dsh_watch_video_cancel` 并传入运行中任务的 `jobId`。取消能力只在当前 Node 进程内有效：只能取消当前进程注册的任务，`metadata.json` 不保存进程对象。正在运行的 yt-dlp 或 Whisper 会在 Windows 上通过 `taskkill.exe /PID /T /F` 终止进程树，在 Unix 上终止 detached 进程组；等待转录槽位的任务会从 FIFO 队列移除且不占用槽位。取消工具会等待清理完成，metadata 最终记录 `status: cancelled` 和用户取消原因，并清除媒体、逐字稿、预览、SRT 半成品及临时文件。已完成或已失败任务不会被后续取消请求再次终止。
 
 ## 查询任务
 

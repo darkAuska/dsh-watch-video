@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { validateUrl, extractiveSummary, understand, cancelJob, getActiveJobIds, run, terminateProcessTree, cleanSubtitle, selectSubtitle, formatSrt, parseSubtitleCues, createDefaultAtomicFileOps, writeFileAtomic, writeSrtAtomic } from '../dist/index.js';
+import { validateUrl, formatTranscriptPreview, understand, cancelJob, getActiveJobIds, run, terminateProcessTree, cleanSubtitle, selectSubtitle, formatSrt, parseSubtitleCues, createDefaultAtomicFileOps, writeFileAtomic, writeSrtAtomic } from '../dist/index.js';
 
 const fake = path.resolve('tests/fake-ytdlp.mjs');
 const base = (outputDir, extra = []) => ({ outputDir, ytDlpPath: process.execPath, ytDlpPrefixArgs: [fake, ...extra], pythonPath: process.execPath, transcribeScript: path.resolve('tests/fake-transcribe.mjs'), device: 'cpu', maxDurationSeconds: 90, maxFileBytes: 100, maxOutputBytes: 1024 });
@@ -32,7 +32,10 @@ test('url rejects local and reserved IP literals', () => {
   assert.equal(validateUrl('https://example.test/video').protocol, 'https:');
 });
 
-test('summary', () => assert.match(extractiveSummary('hello', 'focus'), /focus/));
+test('preview is clearly labeled and bounded for a single long transcript line', () => {
+  assert.equal(formatTranscriptPreview('hello'), '# Transcript Preview\n\nhello\n');
+  assert.equal(formatTranscriptPreview('课'.repeat(1200)).trimEnd().split('\n').at(-1).length, 1000);
+});
 
 test('subtitle selection prioritizes manual, requested language, then filename', () => {
   const files = [{ name: 'z.en.vtt', manual: false, language: 'en' }, { name: 'a.zh-CN.vtt', manual: false, language: 'zh-CN' }, { name: 'z.zh-Hans.vtt', manual: true, language: 'zh-Hans' }, { name: 'a.zh.vtt', manual: true, language: 'zh' }];
@@ -183,8 +186,12 @@ function realAtomicOps() { return {
 test('remote subtitle pipeline deduplicates identical cues and preserves timed repeats', async () => {
   const out = await fs.mkdtemp(path.join(os.tmpdir(), 'dvu-'));
   const result = await understand({ url: 'https://example.test/video', summaryInstruction: 'focus' }, base(out));
-  assert.deepEqual((await fs.readdir(result.jobDir)).sort(), ['metadata.json', 'summary.md', 'transcript.srt', 'transcript.txt']);
-  assert.equal(JSON.parse(await fs.readFile(result.metadataPath, 'utf8')).srt.generated, true);
+  assert.deepEqual((await fs.readdir(result.jobDir)).sort(), ['metadata.json', 'preview.md', 'transcript.srt', 'transcript.txt']);
+  const metadata = JSON.parse(await fs.readFile(result.metadataPath, 'utf8'));
+  assert.equal(metadata.srt.generated, true);
+  assert.equal(metadata.summaryInstruction, 'focus');
+  assert.equal(result.jobId, metadata.jobId);
+  assert.match(await fs.readFile(result.previewPath, 'utf8'), /^# Transcript Preview\n/);
   assert.equal(await fs.readFile(result.transcriptPath, 'utf8'), 'Hello & fixture.\n中文第二行\nHello & fixture.\n中文第二行\nSecond line.');
   const srt = await fs.readFile(result.srtPath, 'utf8');
   assert.equal(srt.match(/-->/g).length, 3);
@@ -210,7 +217,7 @@ test('fake whisper fallback keeps audio and transcript artifacts', async () => {
   const result = await understand({ url: 'https://example.test/video' }, base(out, ['--fail-subs']));
   assert.equal(result.method, 'whisper');
   assert.equal(await fs.readFile(result.transcriptPath, 'utf8'), 'Fallback transcript.');
-  assert.deepEqual((await fs.readdir(result.jobDir)).sort(), ['audio.wav', 'metadata.json', 'summary.md', 'transcript.json', 'transcript.srt', 'transcript.txt']);
+  assert.deepEqual((await fs.readdir(result.jobDir)).sort(), ['audio.wav', 'metadata.json', 'preview.md', 'transcript.json', 'transcript.srt', 'transcript.txt']);
   await fs.rm(out, { recursive: true, force: true });
 });
 
