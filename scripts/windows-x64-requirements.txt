@@ -1,6 +1,7 @@
 # CPython 3.12 / win_amd64 wheels, including transitive dependencies.
 anyio==4.16.0 --hash=sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026
-av==19.0.2 --hash=sha256:3ce5a1d7b916d13c16ac58f1756f0fee4af2d53f02bc1403e18550b50d375a22
+# faster-whisper 1.2.1 passes metadata_errors to av.open.
+av==16.1.0 --hash=sha256:f49243b1d27c91cd8c66fdba90a674e344eb8eb917264f36117bf2b6879118fd
 click==8.5.1 --hash=sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37
 colorama==0.4.6 --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6
 ctranslate2==4.9.2 --hash=sha256:a934e7de1423696b7e880e946688829eecee9281e511cc183ee1301a9e23b969
