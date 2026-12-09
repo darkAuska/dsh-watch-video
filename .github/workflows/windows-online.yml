@@ -1,0 +1,24 @@
+name: Windows online transcription
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - src/windows-runtime.ts
+      - scripts/windows-x64-requirements.txt
+      - tests/windows-online.mjs
+      - .github/workflows/windows-online.yml
+permissions:
+  contents: read
+jobs:
+  online:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - run: node tests/windows-online.mjs

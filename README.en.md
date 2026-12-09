@@ -19,7 +19,9 @@ Child-process output is bounded independently per stream: `stdout` keeps a prefi
 
 ## Requirements
 
-Building from source needs Node.js 20+. Web links need `yt-dlp`, local files need `ffmpeg` and `ffprobe`, and speech recognition needs Python 3.10+ with `faster-whisper`. The first Whisper run downloads the `large-v3` model.
+On Windows 10/11 x64, install the Git URL in Harness and submit a URL or local file. The plugin provisions yt-dlp or FFmpeg/FFprobe on demand. Only speech recognition needs the private Python runtime and the approximately 3.1 GB large-v3 model. Task status reports component preparation and per-file download progress. Verified components are cached under the current user's LocalAppData. Set `autoInstallDependencies: false` for manual provisioning or configure explicit executable paths.
+
+For manual installation and other platforms: building from source needs Node.js 20+. Web links need `yt-dlp`, local files need `ffmpeg` and `ffprobe`, and speech recognition needs Python 3.10+ with `faster-whisper`. The first Whisper run downloads the `large-v3` model.
 
 ## Tools
 

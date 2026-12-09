@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { windowsRuntime } from './windows-runtime.js';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import Schema from '@deepseek-ai/schemastery';
 
@@ -11,7 +12,7 @@ export const name = 'dsh-watch-video';
 export const inject = ['tools'];
 export const Config = Schema.object({
   outputDir: Schema.string().required(), ytDlpPath: Schema.string(), pythonPath: Schema.string(),
-  ffmpegPath: Schema.string(), ffprobePath: Schema.string(),
+  ffmpegPath: Schema.string(), ffprobePath: Schema.string(), autoInstallDependencies: Schema.boolean().default(true),
   transcribeScript: Schema.string(), ytDlpPrefixArgs: Schema.array(String), pythonPrefixArgs: Schema.array(String),
   device: Schema.string().default('cuda'), computeType: Schema.string().default('int8_float16'), language: Schema.string(),
   timeoutMs: Schema.number().default(15 * 60 * 1000), outputLimitBytes: Schema.number(),
@@ -578,7 +579,7 @@ async function transcribe(audio: string, config: any, jobDir: string, signal?: A
   const release = await getTranscriptionSemaphore(config).acquire(config.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal);
   try {
     const transcriptPath = path.join(jobDir, 'transcript.json'); const device = config.device || 'cuda';
-    return await run(config.pythonPath || resolvePythonPath(), [...(config.pythonPrefixArgs || []), config.transcribeScript || defaultTranscribeScript, '--audio', audio, '--output', transcriptPath, '--device', device, '--compute-type', device === 'cpu' ? 'int8' : (config.computeType || 'int8_float16')], jobDir, { timeoutMs: config.timeoutMs, outputLimitBytes: config.maxOutputBytes ?? config.outputLimitBytes, signal });
+    return await run(config.pythonPath || resolvePythonPath(), [...(config.pythonPrefixArgs || []), config.transcribeScript || defaultTranscribeScript, '--audio', audio, '--output', transcriptPath, ...(config.managedModel ? ['--model', config.managedModel] : []), '--device', device, '--compute-type', device === 'cpu' ? 'int8' : (config.computeType || 'int8_float16')], jobDir, { timeoutMs: config.timeoutMs, outputLimitBytes: config.maxOutputBytes ?? config.outputLimitBytes, signal });
   } finally {
     release();
   }
@@ -586,7 +587,7 @@ async function transcribe(audio: string, config: any, jobDir: string, signal?: A
 const tempNames = (name: string) => name.startsWith('source.') || name === 'yt-args.json' || /^\.(?:transcript\.json|transcript\.txt|summary\.md|transcript\.srt|metadata\.json)-[0-9a-f-]+\.tmp$/i.test(name);
 
 export type JobStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'not_found';
-export type JobPhase = 'queued' | 'probing_subtitles' | 'downloading_audio' | 'extracting_audio' | 'transcribing' | 'writing_artifacts' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
+export type JobPhase = 'queued' | 'preparing_dependencies' | 'probing_subtitles' | 'downloading_audio' | 'extracting_audio' | 'transcribing' | 'writing_artifacts' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 export type JobStatusSummary = {
   jobId: string; status: JobStatus; phase: JobPhase; createdAt: string; updatedAt: string;
   method: 'subtitles' | 'whisper' | null; progress: number | null; message: string; found: true;
@@ -647,6 +648,7 @@ export async function cancelJob(jobId: string) {
 
 export async function understand(args: UnderstandArgs, config: any) {
   validateResourceConfig(config);
+  config = { ...config };
   const source = await resolveMediaSource(args);
   await recoverInterruptedJobs(config.outputDir, { staleJobAfterMs: config.staleJobAfterMs });
   await cleanupArtifacts(config.outputDir, { retentionDays: config.retentionDays, maxTotalBytes: config.maxTotalBytes });
@@ -669,6 +671,26 @@ export async function understand(args: UnderstandArgs, config: any) {
   let heartbeatTimer: NodeJS.Timeout | undefined;
   let heartbeatStopped = false;
   const runOptions = { timeoutMs: config.timeoutMs, outputLimitBytes: config.maxOutputBytes ?? config.outputLimitBytes, signal: controller.signal };
+  const managed = process.platform === 'win32' && process.arch === 'x64' && config.autoInstallDependencies !== false
+    ? windowsRuntime(controller.signal, (message, progress) => {
+        if (job.phase !== 'running') return;
+        updateSummary(job, { phase: 'preparing_dependencies', message, progress });
+        metadata.phase = job.summary.phase;
+      }, run)
+    : undefined;
+  // Keep explicitly configured executables and existing tools on PATH usable.
+  const findExe = (name: string) => (process.env.PATH || '').split(path.delimiter)
+    .map(dir => dir.replace(/^"|"$/g, '')).filter(dir => path.isAbsolute(dir))
+    .map(dir => path.join(dir, name + '.exe')).find(file => existsSync(file));
+  async function prepareMedia() {
+    if (!managed) return;
+    config.ffmpegPath ||= findExe('ffmpeg');
+    config.ffprobePath ||= findExe('ffprobe');
+    if (config.ffmpegPath && config.ffprobePath) return;
+    const media = await managed.media();
+    config.ffmpegPath ||= media.ffmpegPath;
+    config.ffprobePath ||= media.ffprobePath;
+  }
   const maxFileBytes = config.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
   const limits = ['--no-playlist', '--match-filter', 'duration <= ' + (config.maxDurationSeconds ?? DEFAULT_MAX_DURATION_SECONDS), '--max-filesize', String(maxFileBytes)];
   activeJobs.set(jobId, job);
@@ -681,7 +703,11 @@ export async function understand(args: UnderstandArgs, config: any) {
       metadata.updatedAt = metadata.heartbeatAt;
       void persistMetadata().catch((error) => console.warn('dsh-watch-video heartbeat update failed:', error instanceof Error ? error.message : String(error)));
     }, config.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS);
-    updateSummary(job, { phase: 'probing_subtitles', message: 'Probing subtitles' }); metadata.phase = job.summary.phase; metadata.updatedAt = job.summary.updatedAt; await persistMetadata();
+    if (managed) {
+      if (source.kind === 'file') await prepareMedia();
+      else config.ytDlpPath ||= findExe('yt-dlp') || await managed.ytDlp();
+    }
+    updateSummary(job, { phase: 'probing_subtitles', message: 'Probing subtitles', progress: null }); metadata.phase = job.summary.phase; metadata.updatedAt = job.summary.updatedAt; await persistMetadata();
     throwIfCancelled(controller.signal);
     const streams = source.kind === 'file' ? await probeLocalMedia(source.value, config, jobDir, runOptions) : [];
     const subtitles = source.kind === 'file'
@@ -695,8 +721,9 @@ export async function understand(args: UnderstandArgs, config: any) {
       if (local && !streams.some((stream) => stream.codec_type === 'audio')) {
         throw new Error('The local media has no audio track or readable subtitles.');
       }
+      if (!local) await prepareMedia();
       const phase = local ? 'extracting_audio' : 'downloading_audio';
-      updateSummary(job, { phase, method: 'whisper', message: local ? 'Extracting audio from local file' : 'Downloading audio' });
+      updateSummary(job, { phase, progress: null, method: 'whisper', message: local ? 'Extracting audio from local file' : 'Downloading audio' });
       metadata.method = 'whisper'; metadata.phase = job.summary.phase; metadata.updatedAt = job.summary.updatedAt; await persistMetadata();
       const audio = path.join(jobDir, 'audio.wav');
       const extraction = local
@@ -705,11 +732,16 @@ export async function understand(args: UnderstandArgs, config: any) {
             '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-fs', String(maxFileBytes + 1), audio,
           ], jobDir, runOptions)
         : await run(config.ytDlpPath || 'yt-dlp', [
-            ...(config.ytDlpPrefixArgs || []), ...limits, '-x', '--audio-format', 'wav', '-o', audio, source.value,
+            ...(config.ytDlpPrefixArgs || []), ...(config.ffmpegPath ? ['--ffmpeg-location', config.ffmpegPath] : []), ...limits, '-x', '--audio-format', 'wav', '-o', audio, source.value,
           ], jobDir, runOptions);
       throwIfCancelled(controller.signal);
       if (!extraction.ok) throw new Error(extraction.stderr || (local ? 'FFmpeg audio extraction failed' : 'yt-dlp audio extraction failed'));
       const audioSize = (await fs.stat(audio)).size; if (audioSize > maxFileBytes) throw new Error('audio output exceeded maxFileBytes');
+      if (managed && !config.pythonPath && !config.transcribeScript && resolvePythonPath() === 'python') {
+        const speech = await managed.speech();
+        config.pythonPath = speech.pythonPath;
+        config.managedModel = speech.model;
+      }
       updateSummary(job, { phase: 'transcribing', message: 'Transcribing audio', progress: null }); metadata.phase = job.summary.phase; metadata.updatedAt = job.summary.updatedAt; await persistMetadata();
       const result = await transcribe(audio, config, jobDir, controller.signal);
       throwIfCancelled(controller.signal);
@@ -757,7 +789,7 @@ export async function understand(args: UnderstandArgs, config: any) {
   }
 }
 const output = { schema: { type: 'object', additionalProperties: false, properties: { jobDir: { type: 'string', required: true }, method: { type: 'string', enum: ['subtitles', 'whisper'], required: true }, transcriptPath: { type: 'string', required: true }, srtPath: { type: 'string' }, summaryPath: { type: 'string', required: true }, metadataPath: { type: 'string', required: true }, transcriptSummary: { type: 'string', required: true } } }, render: (_args: any, value: any) => [{ type: 'text', text: JSON.stringify(value) }] };
-const statusOutput = { schema: { type: 'object', additionalProperties: false, properties: { jobId: { type: 'string', required: true }, status: { type: 'string', enum: ['running', 'completed', 'failed', 'cancelled', 'interrupted', 'not_found'], required: true }, phase: { type: 'string', enum: ['queued', 'probing_subtitles', 'downloading_audio', 'extracting_audio', 'transcribing', 'writing_artifacts', 'completed', 'failed', 'cancelled', 'interrupted'], required: true }, createdAt: { type: 'string', required: true }, updatedAt: { type: 'string', required: true }, method: { oneOf: [{ type: 'string', enum: ['subtitles', 'whisper'] }, { type: 'null' }], required: true }, progress: { oneOf: [{ type: 'number' }, { type: 'null' }], required: true }, message: { type: 'string', required: true }, found: { type: 'boolean', required: true } } }, render: (_args: any, value: any) => [{ type: 'text', text: JSON.stringify(value) }] };
+const statusOutput = { schema: { type: 'object', additionalProperties: false, properties: { jobId: { type: 'string', required: true }, status: { type: 'string', enum: ['running', 'completed', 'failed', 'cancelled', 'interrupted', 'not_found'], required: true }, phase: { type: 'string', enum: ['queued', 'preparing_dependencies', 'probing_subtitles', 'downloading_audio', 'extracting_audio', 'transcribing', 'writing_artifacts', 'completed', 'failed', 'cancelled', 'interrupted'], required: true }, createdAt: { type: 'string', required: true }, updatedAt: { type: 'string', required: true }, method: { oneOf: [{ type: 'string', enum: ['subtitles', 'whisper'] }, { type: 'null' }], required: true }, progress: { oneOf: [{ type: 'number' }, { type: 'null' }], required: true }, message: { type: 'string', required: true }, found: { type: 'boolean', required: true } } }, render: (_args: any, value: any) => [{ type: 'text', text: JSON.stringify(value) }] };
 const listOutput = { schema: { type: 'array', items: statusOutput.schema }, render: (_args: any, value: any) => [{ type: 'text', text: JSON.stringify(value) }] };
 export const cancelOutput = { schema: { type: 'object', additionalProperties: false, properties: { jobId: { type: 'string', required: true }, status: { type: 'string', enum: ['not_found', 'completed', 'failed', 'cancelled', 'interrupted'], required: true }, cancelled: { type: 'boolean', required: true }, message: { type: 'string', required: true } } }, render: (_args: any, value: any) => [{ type: 'text', text: JSON.stringify(value) }] };
 export const cancelToolDefinition = { name: 'dsh_watch_video_cancel', description: 'Cancel a running video understanding job in this process.', parameters: { jobId: { type: 'string', required: true } }, output: cancelOutput, execute: (args: any) => { if (Object.keys(args).length !== 1) throw new Error('cancel parameters only allow jobId'); return cancelJob(args.jobId); } };

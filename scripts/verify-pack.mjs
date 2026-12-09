@@ -12,6 +12,8 @@ const repoRoot = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const packageName = 'dsh-watch-video';
 const requiredFiles = [
   'dist/index.js',
+  'dist/windows-runtime.js',
+  'scripts/windows-x64-requirements.txt',
   'cordis.patch.yml',
   'requirements.txt',
   'scripts/bootstrap.ps1',
@@ -54,7 +56,7 @@ async function run(command, args, cwd) {
 async function installOfflinePeerStubs(packageRoot) {
   const modules = {
     '@deepseek-ai/dsh-tools': 'export function defineTool(value) { return value; }\n',
-    '@deepseek-ai/schemastery': 'export default { object: (value) => value, string: () => ({ required() { return this; }, default() { return this; } }), number: () => ({ default() { return this; } }), array: () => ({}) };\n',
+    '@deepseek-ai/schemastery': 'export default { object: (value) => value, string: () => ({ required() { return this; }, default() { return this; } }), boolean: () => ({ default() { return this; } }), number: () => ({ default() { return this; } }), array: () => ({}) };\n',
   };
   for (const [name, source] of Object.entries(modules)) {
     const moduleRoot = path.join(packageRoot, 'node_modules', name);

@@ -16,15 +16,19 @@
 
 子进程输出按流独立进行有界保留：`stdout` 保留前缀，`stderr` 保留末尾；限制按 UTF-8 字节计算，并持续 drain 两个流。超时、取消或输出超限会终止整个进程树，并返回有限的诊断信息。`maxOutputBytes` 优先于旧配置名 `outputLimitBytes`。
 
-## 安装依赖
+## 安装与首次使用
 
-此 fork 的 `0.1.3` 适配 DeepSeek Harness `0.2.2-rc.5`。在 Harness 的「添加插件」窗口中粘贴下面的地址并点击安装。
+此 fork 的 `0.1.4` 适配 DeepSeek Harness `0.2.2-rc.5`。在 Harness 的「添加插件」窗口中粘贴下面的地址并点击安装。
 
 ```text
 https://github.com/darkAuska/dsh-watch-video.git
 ```
 
-该窗口也接受本地 `dsh-watch-video-0.1.3.tgz` 的绝对路径。处理网页链接需要 `yt-dlp`。读取本地媒体需要 `ffmpeg` 和 `ffprobe`。语音转写还需要安装了 `faster-whisper` 的 Python。
+该窗口也接受本地 `dsh-watch-video-0.1.4.tgz` 的绝对路径。Windows x64（Windows 10/11，系统自带 tar.exe）可直接在 Harness 对话里发送「请用 dsh_watch_video 处理这个视频链接，读完整份逐字稿并总结重点」。插件配置已提供默认输出目录。
+
+首次处理网页链接时，插件按需获取 yt-dlp。处理本地媒体或提取音轨时按需获取 FFmpeg/FFprobe。有可读字幕就直接生成逐字稿；需要语音识别时才下载独立 Python、转写依赖和约 3.1 GB 的 large-v3 模型。下载期间可在 Harness 里要求「列出视频任务」，查看当前文件和百分比。下载完成后会复用当前用户的缓存。
+
+显式配置的工具路径优先。Linux、macOS、Windows 其他架构或关闭自动安装时，请自行准备下述依赖。详见 [完整中文文档](README.zh.md)。
 
 从源码生成安装包时，在仓库目录依次运行 `npm ci`、`npm run build` 和 `npm pack`。修改 TypeScript 源码后，重新构建并提交 `dist/index.js`，使通过 GitHub 安装的版本也能获得改动。
 

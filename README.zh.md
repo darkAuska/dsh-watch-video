@@ -6,7 +6,15 @@
 
 `dsh_watch_video` 每次接收一个网页 `url` 或本地 `filePath`。本地文件需提供完整路径，支持 MP4、M4V、MOV、MKV、WebM、AVI、MP3、M4A、WAV、FLAC、OGG 和 Opus。插件用 FFprobe 检查时长，从同名 SRT/VTT 文件或内嵌文字字幕读取内容，有需要时再用 FFmpeg 提取首条音轨给 Whisper。可通过 `ffmpegPath`、`ffprobePath` 配置程序路径。转写结果保存在任务目录。
 
-## 安装
+## Windows x64 联网安装
+
+在 DeepSeek Harness 的「添加插件」中输入 `https://github.com/darkAuska/dsh-watch-video.git`，安装完成后即可在对话中提交视频。Windows 10/11 x64 使用系统自带的 tar.exe 解压已校验的组件。网页字幕只需 yt-dlp，本地媒体和音频提取使用 FFmpeg/FFprobe；可用字幕会跳过整个语音识别环境。首次需要语音识别时，从 Python.org、PyPI 和 Hugging Face 下载独立运行环境与约 3.1 GB 的 large-v3 权重。
+
+组件缓存位于 `%LOCALAPPDATA%\dsh-watch-video\runtime`，独立于任务目录。安装按版本隔离，校验完成后才发布到缓存。可用 status/list 查询 `preparing_dependencies` 阶段；单文件下载显示百分比，安装和解压阶段显示文字。中断或校验失败后重新提交任务即可重试，已完成的组件会复用。第一次转写需预留数 GB 空间。
+
+显式配置的路径优先。媒体工具也会复用 PATH 中的 .exe；设置 `pythonPath` 可指定已有的转写环境。设置 `autoInstallDependencies: false` 可沿用手动模式。
+
+## 其他平台与手动安装
 
 需要 Node.js 20+、Python 3.10+，并确保 `yt-dlp` 与 `ffmpeg` 在 PATH 中。运行 `npm install`，再运行 `python -m pip install -r requirements.txt`。Windows 可使用 `winget install yt-dlp.yt-dlp` 和 `winget install Gyan.FFmpeg`，也可使用系统包管理器。
 
@@ -36,7 +44,7 @@
 
 使用 `dsh_watch_video_status` 并传入 UUID `jobId` 查询单个任务，或无参数调用 `dsh_watch_video_list`，列出当前 Node.js 进程中的运行任务和保留的终态任务。状态摘要只包含 `jobId`、`status`、`phase`、`createdAt`、`updatedAt`、`method`、`progress`、`message`、`found`，不会包含 transcript、进程句柄、PID、凭证或绝对路径。除非存在可靠的有限进度值，否则 `progress` 为 `null`。不存在或已淘汰的任务返回 `found: false` 与 `status: not_found`。
 
-支持的阶段为 `queued`、`probing_subtitles`、`downloading_audio`、`extracting_audio`、`transcribing`、`writing_artifacts`、`completed`、`failed` 和 `cancelled`。当前进程按 FIFO 保留最近 1000 个 completed、failed、cancelled 终态摘要；运行任务在清理完成前单独保留。查询只读，不会启动进程或修改任务目录。先用 status/list 找到 `jobId`，再把它传给 `dsh_watch_video_cancel`；查询不会取消或重新激活任务，取消与完成仍遵守现有终态认领逻辑。
+支持的阶段为 `queued`、`preparing_dependencies`、`probing_subtitles`、`downloading_audio`、`extracting_audio`、`transcribing`、`writing_artifacts`、`completed`、`failed` 和 `cancelled`。当前进程按 FIFO 保留最近 1000 个 completed、failed、cancelled 终态摘要；运行任务在清理完成前单独保留。查询只读，不会启动进程或修改任务目录。先用 status/list 找到 `jobId`，再把它传给 `dsh_watch_video_cancel`；查询不会取消或重新激活任务，取消与完成仍遵守现有终态认领逻辑。
 
 ## 版权与责任边界
 

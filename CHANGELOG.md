@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4
+
+- Provision and cache verified Windows x64 media tools and a private transcription runtime on demand.
+- Report dependency preparation and per-file download progress through task status.
+
 ## 0.1.3
 
 - Accept an absolute local video or audio path in `dsh_watch_video`.
