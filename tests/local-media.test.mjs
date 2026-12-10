@@ -80,6 +80,40 @@ test('extracts local audio for Whisper and keeps the input intact', requiresFFmp
   assert.deepEqual(await fs.readFile(video), original);
 });
 
+test('samples long audio and raises the Whisper timeout up to the automatic limit', requiresFFmpeg, async (t) => {
+  const root = await useTemp(t);
+  const audio = path.join(root, 'long-lecture.wav');
+  execFileSync('ffmpeg', [
+    '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=sample_rate=16000:duration=601',
+    '-c:a', 'pcm_s16le', audio,
+  ]);
+  const fake = path.join(root, 'whisper.mjs');
+  await fs.writeFile(fake, `
+import { writeFile } from 'node:fs/promises';
+import { setTimeout } from 'node:timers/promises';
+const args = process.argv.slice(2);
+const sample = args.includes('--local-files-only');
+await setTimeout(sample ? 950 : 2400);
+await writeFile(args[args.indexOf('--output') + 1], JSON.stringify({ text: sample ? 'Sample text' : 'Full lecture' }));
+`);
+  const config = {
+    outputDir: path.join(root, 'jobs'), autoInstallDependencies: false, device: 'cpu',
+    pythonPath: process.execPath, pythonPrefixArgs: [fake], timeoutMs: 2000, maxAutoTimeoutMs: 4000,
+  };
+  const result = await understand({ filePath: audio }, config);
+  assert.equal(result.method, 'whisper');
+  assert.equal(result.transcriptionTiming.audioSeconds, 601);
+  assert.equal(result.transcriptionTiming.sampleSeconds, 120);
+  assert.equal(result.transcriptionTiming.sampleTimedOut, false);
+  assert.equal(result.transcriptionTiming.baseTimeoutMs, 2000);
+  assert.equal(result.transcriptionTiming.timeoutMs, 4000);
+  assert.ok(result.transcriptionTiming.elapsedMs > 2000);
+  assert.equal(await fs.readFile(result.transcriptPath, 'utf8'), 'Full lecture');
+  assert.deepEqual(JSON.parse(await fs.readFile(result.metadataPath, 'utf8')).transcriptionTiming, result.transcriptionTiming);
+  await assert.rejects(fs.access(path.join(result.jobDir, 'source.whisper-sample')), { code: 'ENOENT' });
+  await assert.rejects(understand({ filePath: audio }, { ...config, maxAutoTimeoutMs: 0 }), /timed out after 2 s/);
+});
+
 test('enforces duration and audio size limits for local media', requiresFFmpeg, async (t) => {
   const root = await useTemp(t);
   const video = path.join(root, 'lecture.mp4');

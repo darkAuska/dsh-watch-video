@@ -31,6 +31,33 @@ const modelFiles = [
 ];
 const wheels = fileURLToPath(new URL('../scripts/windows-x64-requirements.txt', import.meta.url));
 const installing = new Set();
+const ytComponent = 'yt-dlp-2026.12.06';
+const mediaComponent = 'ffmpeg-8.0.1';
+const mediaBin = path.join('ffmpeg-8.0.1-essentials_build', 'bin');
+const modelComponent = 'large-v3-' + modelRevision;
+export const managedModelDownloadBytes = modelFiles.reduce((total, [, bytes]) => total + bytes, 0);
+function runtimeRoot() {
+    return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'dsh-watch-video', 'runtime');
+}
+async function pythonComponent() {
+    const lock = createHash('sha256').update(await fs.readFile(wheels)).digest('hex').slice(0, 16);
+    return 'python-3.12.10-' + lock;
+}
+export async function inspectWindowsRuntimeCache() {
+    const root = runtimeRoot();
+    const model = path.join(root, modelComponent);
+    const modelCached = (await Promise.all(modelFiles.map(async ([name, bytes]) => {
+        const file = await fs.stat(path.join(model, name)).catch(() => undefined);
+        return file?.isFile() === true && file.size === bytes;
+    }))).every(Boolean);
+    return {
+        root, modelCached,
+        ytDlpPath: path.join(root, ytComponent, yt.name),
+        ffmpegPath: path.join(root, mediaComponent, mediaBin, 'ffmpeg.exe'),
+        ffprobePath: path.join(root, mediaComponent, mediaBin, 'ffprobe.exe'),
+        pythonPath: path.join(root, await pythonComponent(), 'python.exe'),
+    };
+}
 export async function downloadAsset(asset, dir, signal, report) {
     const timeout = AbortSignal.timeout(60 * 60 * 1000);
     const stop = AbortSignal.any([signal, timeout]);
@@ -101,7 +128,7 @@ export async function cachedComponent(root, key, signal, report, install) {
     }
 }
 export function windowsRuntime(signal, report, run) {
-    const root = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'dsh-watch-video', 'runtime');
+    const root = runtimeRoot();
     const cache = (key, prepare) => cachedComponent(root, key, signal, report, prepare);
     const download = (asset, dir) => downloadAsset(asset, dir, signal, report);
     async function command(file, args, cwd) {
@@ -118,21 +145,19 @@ export function windowsRuntime(signal, report, run) {
     }
     return {
         async ytDlp() {
-            const dir = await cache('yt-dlp-2026.12.06', async (dir) => { await download(yt, dir); });
+            const dir = await cache(ytComponent, async (dir) => { await download(yt, dir); });
             return path.join(dir, yt.name);
         },
         async media() {
-            const rel = path.join('ffmpeg-8.0.1-essentials_build', 'bin');
-            const dir = await cache('ffmpeg-8.0.1', async (dir) => {
+            const dir = await cache(mediaComponent, async (dir) => {
                 await unzip(ff, dir);
-                await fs.access(path.join(dir, rel, 'ffprobe.exe'));
-                await fs.access(path.join(dir, rel, 'ffmpeg.exe'));
+                await fs.access(path.join(dir, mediaBin, 'ffprobe.exe'));
+                await fs.access(path.join(dir, mediaBin, 'ffmpeg.exe'));
             });
-            return { ffmpegPath: path.join(dir, rel, 'ffmpeg.exe'), ffprobePath: path.join(dir, rel, 'ffprobe.exe') };
+            return { ffmpegPath: path.join(dir, mediaBin, 'ffmpeg.exe'), ffprobePath: path.join(dir, mediaBin, 'ffprobe.exe') };
         },
         async speech() {
-            const lock = createHash('sha256').update(await fs.readFile(wheels)).digest('hex').slice(0, 16);
-            const dir = await cache('python-3.12.10-' + lock, async (dir) => {
+            const dir = await cache(await pythonComponent(), async (dir) => {
                 await unzip(python, dir);
                 await download(pip, dir);
                 const exe = path.join(dir, 'python.exe');
@@ -151,7 +176,7 @@ export function windowsRuntime(signal, report, run) {
                 await command(exe, ['-c', 'from faster_whisper import WhisperModel'], dir);
                 await fs.unlink(path.join(dir, pip.name));
             });
-            const model = await cache('large-v3-' + modelRevision, async (stage) => {
+            const model = await cache(modelComponent, async (stage) => {
                 for (const [name, bytes, sha256] of modelFiles) {
                     const url = 'https://huggingface.co/Systran/faster-whisper-large-v3/resolve/' + modelRevision + '/' + name;
                     await download({ name, bytes, sha256, url }, stage);

@@ -24,6 +24,48 @@
 
 第一次真正触发 Whisper 回退时，faster-whisper/CTranslate2 会下载 `large-v3`，需要数 GB 磁盘空间。测试与 `npm run pack:check` 不下载模型，也不访问真实站点。默认优先 CUDA；如果 CUDA 初始化失败，`scripts/transcribe.py` 会自动用 CPU + `int8` 重试同一个 `large-v3` 模型。
 
+## 检查本机配置
+
+在 Harness 里说「用 `dsh_watch_video_check_requirements` 检查这台电脑是否适合转写视频」，即可查看 CPU 线程数、可用内存、输出目录和模型缓存的剩余磁盘空间，还能检查 yt-dlp、FFmpeg、FFprobe、Whisper 环境和可探测的 NVIDIA 显存。Windows x64 上，尚未安装但能按需准备的组件会显示为 `auto_setup`。
+
+检查过程只读取本机状态，使用已有工具做短探测。它分别报告字幕处理和语音转写所需的条件。CUDA 探测只检查本机转写环境能否看到设备并查询支持的计算类型。实际转写的耗时由处理视频时的试转来估算。
+
+## 转写超时
+
+Whisper 的基础时限默认是 **15 分钟**。没有可用字幕、音频至少 **10 分钟**且使用内置 Whisper 时，插件会截取中间 **2 分钟**试转。试转使用本机已有模型。若试转先达到自身时限，插件按这段已用时间粗估整段耗时。只有在样片产出了文字或达到了试转时限时，插件才会调整时限。
+
+预计耗时加 **25% 余量**后如果超过基础时限，插件会为本次任务延时，自动上限 `maxAutoTimeoutMs` 默认 **2 小时**。可在任务状态查看预计耗时和正式时限，完成后工具会返回估算值、正式时限和实际转写耗时。设置 `maxAutoTimeoutMs: 0` 可以关闭估算和自动延时，使用固定的 `timeoutMs`。
+
+若正式转写仍达到时限，插件会结束子进程、记录失败原因并清理半成品。重新提交会创建新任务。
+
+1. **优先用已有字幕。** 本地视频可以把同名的 `.srt` 或 `.vtt` 放在视频同一目录。网页视频有可读取的字幕时也可直接用字幕。
+2. **使用可用的 CUDA 显卡。** `device: cuda` 是默认设置。遇到支持回退的 CUDA 初始化错误时，转写会改用 CPU，长视频可能需要更多时间。
+3. **延长时限。** 在用户的 `cordis.patch.yml` 中为 `dsh-watch-video` 增加 `timeoutMs`。Windows 桌面版默认路径为 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`。已有同名配置项时，把该字段合并到它的 `config` 下。修改后重启 Harness，再提交一次。
+4. **分段提交。** 可以把本地长视频切成几个短片段，或按 B 站原有分 P 分开提交。
+
+下面的配置把基础时限调到 30 分钟。它也会延长转写排队的等待上限。自动估算仍可按需要提高本次转写的子进程时限。
+
+```yaml
+- id: dsh-watch-video
+  config:
+    timeoutMs: 1800000
+```
+
+### 只有 CPU 的电脑
+
+长视频可以使用内置的自动估算。也可以先单独提交一小段有代表性的音频，查看实际用时。素材较长时，可以按课程章节分开提交。手头有现成字幕时，可以直接走字幕流程。
+
+需要给整段转写更长的基础时限时，可以调到 60 分钟。将下面两个字段加到现有的插件 `config` 下，重启 Harness 后重新提交视频。
+
+```yaml
+- id: dsh-watch-video
+  config:
+    device: cpu
+    timeoutMs: 3600000
+```
+
+插件会在 CPU 上用 `int8` 运行 `large-v3`。调高时限只会给当前任务更多运行时间，实际速度取决于电脑和音频。有时限压力时，优先按章节提交，每节完成的逐字稿都可以单独使用。
+
 ## 配置
 
 配置输出目录，并可选设置 `ytDlpPath`、`pythonPath`、`transcribeScript`、前置参数、`device`、`computeType`、`timeoutMs`（默认 15 分钟）和 `outputLimitBytes`（每个输出流默认 1 MiB）。`staleJobAfterMs` 默认 6 小时，范围为 5 分钟至 7 天，仅据明确过期的 heartbeat 恢复遗留任务；`heartbeatIntervalMs` 默认 30 秒，范围为 1 秒至 1 小时。Whisper 回退使用 host 进程内 FIFO 队列，由 `maxConcurrentTranscriptions` 控制；字幕任务不进入该队列，排队等待会使用任务超时并及时失败释放。产物保留配置 `retentionDays` 默认 30 天（1–3650），`maxTotalBytes` 默认 10 GiB（1–100 GiB）；两者都必须是安全正整数。`run()` 保持 `shell: false`；超时或输出超限时会终止整个进程树：Windows 使用受控的 `taskkill.exe /PID /T /F`，Unix 使用 detached 进程组发送 `SIGKILL`，并保留子进程回退。URL 必须是 HTTP(S)，不得含凭据或控制字符。`maxConcurrentTranscriptions` 默认 1，范围 1–4。
@@ -33,6 +75,8 @@
 ## 产物
 
 每个任务写入 UUID 目录，包含 `metadata.json`、`transcript.txt` 和 `preview.md`。`preview.md` 是开头摘录。存在有效时间戳时生成 `transcript.srt`，缺少时间戳时在 `metadata.json` 中记录原因。Whisper 路径还保留 `audio.wav` 和 `transcript.json`。主工具返回 `jobId` 和产物路径，正文由阅读工具分段提供。
+
+B 站普通视频页及能解析为普通视频页的 `b23.tv` 短链，可以在正文与时间轴对齐时另存 `transcript.md`。用支持 Markdown 渲染的编辑器打开它，点击每句话前的时间，就会打开 B 站原视频页。有分 P 时链接会带上对应的 `p` 参数。同一字幕段内的句子共用这个字幕段的起始时间。正式复习笔记用普通时间标注。
 
 产物会先在目标目录写入完整 UTF-8 临时文件，再优先使用 `rename` 替换。Unix-like 系统在目标已存在时提供预期的原子替换；Windows 可能因目标已存在而拒绝 `rename`，此时插件使用兼容性的 `copyFile` 回退，但由于 Node 未公开 Windows `ReplaceFileW` 接口，不宣称严格原子覆盖。如果替换失败，插件不会先删除原目标，并会返回原始错误。
 

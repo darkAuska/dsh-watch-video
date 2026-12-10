@@ -32,7 +32,7 @@ def emit_status(code, context, **extra):
 def transcribe(args, device, compute_type):
     from faster_whisper import WhisperModel
 
-    model = WhisperModel(args.model, device=device, compute_type=compute_type)
+    model = WhisperModel(args.model, device=device, compute_type=compute_type, local_files_only=args.local_files_only)
     segments, info = model.transcribe(args.audio)
     segments = list(segments)
     return {'text': ' '.join(s.text.strip() for s in segments), 'language': info.language,
@@ -65,6 +65,7 @@ def main():
     parser.add_argument('--model', default='large-v3')
     parser.add_argument('--device', default='cuda')
     parser.add_argument('--compute-type', default='int8_float16')
+    parser.add_argument('--local-files-only', action='store_true')
     args = parser.parse_args()
 
     fallback = False

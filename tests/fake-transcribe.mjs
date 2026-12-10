@@ -6,6 +6,7 @@ const root = path.dirname(path.dirname(output));
 const controlPath = path.join(root, 'fake-transcribe-control.json');
 if (fs.existsSync(controlPath)) {
   const control = JSON.parse(fs.readFileSync(controlPath, 'utf8'));
+  if (control.stderr) process.stderr.write(control.stderr);
   fs.appendFileSync(path.join(root, 'fake-transcribe-events.log'), 'start ' + path.basename(path.dirname(output)) + '\n');
   setTimeout(() => {
     fs.appendFileSync(path.join(root, 'fake-transcribe-events.log'), 'end ' + path.basename(path.dirname(output)) + '\n');

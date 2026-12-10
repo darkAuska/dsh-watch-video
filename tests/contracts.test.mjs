@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,7 +16,7 @@ test('registers strict video job tool contracts', async () => {
   assert.doesNotThrow(() => defineTool(cancel));
   assert.throws(() => cancel.execute({ jobId: '00000000-0000-4000-8000-000000000000', extra: true }), /only allow jobId/);
   const registered = []; assert.doesNotThrow(() => apply({ tools: { register: (tool) => registered.push(tool) } }, {}));
-  assert.deepEqual(registered.map((tool) => tool.name), ['dsh_watch_video', 'dsh_watch_video_cancel', 'dsh_watch_video_status', 'dsh_watch_video_list', 'dsh_watch_video_read_transcript', 'dsh_watch_video_check_summary_coverage', 'dsh_watch_video_save_summary']);
+  assert.deepEqual(registered.map((tool) => tool.name), ['dsh_watch_video', 'dsh_watch_video_cancel', 'dsh_watch_video_status', 'dsh_watch_video_list', 'dsh_watch_video_read_transcript', 'dsh_watch_video_check_summary_coverage', 'dsh_watch_video_save_summary', 'dsh_watch_video_check_requirements']);
   const status = registered.find((tool) => tool.name === 'dsh_watch_video_status');
   assert.deepEqual(Object.keys(status.parameters.properties), ['jobId']);
   assert.deepEqual(status.parameters.required, ['jobId']);
@@ -26,6 +26,34 @@ test('registers strict video job tool contracts', async () => {
   const list = registered.find((tool) => tool.name === 'dsh_watch_video_list');
   assert.deepEqual(Object.keys(list.parameters.properties), []);
   await assert.rejects(() => list.execute({ extra: true }), /must be empty/);
+});
+
+test('hardware check distinguishes local readiness without creating a job or exposing paths', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'dsh-video-requirements-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const outputDir = path.join(dir, 'new', 'jobs');
+  const fakeProbe = path.join(dir, 'fake-whisper-probe.mjs');
+  await writeFile(fakeProbe, 'console.log(JSON.stringify({ whisperAvailable: true, cudaDevices: 0, modelCached: false, cacheFreeMiB: 7200 }));\n');
+  const tools = new Map();
+  apply({ tools: { register: (tool) => tools.set(tool.name, tool) } }, {
+    outputDir, autoInstallDependencies: false,
+    ytDlpPath: path.join(dir, 'missing-yt-dlp'), ffmpegPath: path.join(dir, 'missing-ffmpeg'), ffprobePath: path.join(dir, 'missing-ffprobe'),
+    pythonPath: process.execPath, pythonPrefixArgs: [fakeProbe], device: 'cpu', timeoutMs: 3_600_000,
+  });
+  const check = tools.get('dsh_watch_video_check_requirements');
+  const result = await check.execute({}, { signal: new AbortController().signal });
+  assert.ok(result.cpuThreads > 0 && result.ramTotalMiB > 0);
+  assert.ok(Number.isInteger(result.outputFreeMiB));
+  assert.deepEqual(result.mediaTools, { ytDlp: 'missing', ffmpeg: 'missing', ffprobe: 'missing' });
+  assert.equal(result.transcriptionRuntime, 'available');
+  assert.equal(result.configuredDevice, 'cpu');
+  assert.equal(result.cudaDevices, 0);
+  assert.equal(result.modelCached, false);
+  assert.ok(result.modelDownloadMiB > 0);
+  assert.equal(result.cacheFreeMiB, 7200);
+  assert.equal(result.timeoutMs, 3_600_000);
+  assert.equal(JSON.stringify(result).includes('fake-whisper-probe'), false);
+  await assert.rejects(access(outputDir), { code: 'ENOENT' });
 });
 
 test('summary review recovers a missing middle section and requires verified coverage', async (t) => {

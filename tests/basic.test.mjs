@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { validateUrl, formatTranscriptPreview, understand, cancelJob, getActiveJobIds, run, terminateProcessTree, cleanSubtitle, selectSubtitle, formatSrt, parseSubtitleCues, createDefaultAtomicFileOps, writeFileAtomic, writeSrtAtomic } from '../dist/index.js';
+import { validateUrl, formatTranscriptPreview, understand, cancelJob, getActiveJobIds, getJobStatus, run, terminateProcessTree, cleanSubtitle, selectSubtitle, formatSrt, parseSubtitleCues, createDefaultAtomicFileOps, writeFileAtomic, writeSrtAtomic } from '../dist/index.js';
 
 const fake = path.resolve('tests/fake-ytdlp.mjs');
 const base = (outputDir, extra = []) => ({ outputDir, ytDlpPath: process.execPath, ytDlpPrefixArgs: [fake, ...extra], pythonPath: process.execPath, transcribeScript: path.resolve('tests/fake-transcribe.mjs'), device: 'cpu', maxDurationSeconds: 90, maxFileBytes: 100, maxOutputBytes: 1024 });
@@ -203,12 +203,35 @@ test('remote subtitle pipeline deduplicates identical cues and preserves timed r
   await fs.rm(out, { recursive: true, force: true });
 });
 
-test('subtitle text without timestamps records the reason and omits SRT', async () => {
+test('Bilibili transcript links each sentence to its cue start in the correct video part', async (t) => {
+  const out = await fs.mkdtemp(path.join(os.tmpdir(), 'dvu-bili-transcript-'));
+  t.after(() => fs.rm(out, { recursive: true, force: true }));
+  const page = 'https://www.bilibili.com/video/BV1W3411Z7W7/';
+  const input = page + '?p=2&t=999&spm_id_from=example';
+  const direct = await understand({ url: input }, base(out));
+  const short = await understand({ url: 'https://b23.tv/example' }, base(out, ['--resolved-page=' + input]));
+  for (const result of [direct, short]) {
+    assert.equal(path.basename(result.transcriptMarkdownPath), 'transcript.md');
+    assert.equal(await fs.readFile(result.transcriptMarkdownPath, 'utf8'), [
+      '# Transcript',
+      '[00:00](' + page + '?p=2&t=0)｜Hello &amp; fixture.',
+      '[00:00](' + page + '?p=2&t=0)｜中文第二行',
+      '[00:02](' + page + '?p=2&t=2)｜Hello &amp; fixture.',
+      '[00:02](' + page + '?p=2&t=2)｜中文第二行',
+      '[01:59](' + page + '?p=2&t=119)｜Second line.',
+    ].join('\n\n') + '\n');
+    const metadata = JSON.parse(await fs.readFile(result.metadataPath, 'utf8'));
+    assert.equal(metadata.transcriptMarkdownPath, result.transcriptMarkdownPath);
+    assert.deepEqual((await fs.readdir(result.jobDir)).sort(), ['metadata.json', 'preview.md', 'transcript.md', 'transcript.srt', 'transcript.txt']);
+  }
+});
+
+test('Bilibili subtitle text without timestamps omits the SRT and clickable transcript', async () => {
   const out = await fs.mkdtemp(path.join(os.tmpdir(), 'dvu-no-timestamps-'));
-  const result = await understand({ url: 'https://example.test/video' }, base(out, ['--no-timestamps']));
+  const result = await understand({ url: 'https://www.bilibili.com/video/BV1W3411Z7W7/' }, base(out, ['--no-timestamps']));
   const metadata = JSON.parse(await fs.readFile(result.metadataPath, 'utf8'));
   assert.deepEqual(metadata.srt, { generated: false, reason: 'no valid timestamps' });
-  assert.equal((await fs.readdir(result.jobDir)).includes('transcript.srt'), false);
+  assert.deepEqual((await fs.readdir(result.jobDir)).sort(), ['metadata.json', 'preview.md', 'transcript.txt']);
   await fs.rm(out, { recursive: true, force: true });
 });
 
@@ -219,6 +242,32 @@ test('fake whisper fallback keeps audio and transcript artifacts', async () => {
   assert.equal(await fs.readFile(result.transcriptPath, 'utf8'), 'Fallback transcript.');
   assert.deepEqual((await fs.readdir(result.jobDir)).sort(), ['audio.wav', 'metadata.json', 'preview.md', 'transcript.json', 'transcript.srt', 'transcript.txt']);
   await fs.rm(out, { recursive: true, force: true });
+});
+
+test('Whisper timeout explains the time limit and how to retry', async (t) => {
+  const out = await fs.mkdtemp(path.join(os.tmpdir(), 'dvu-whisper-timeout-'));
+  t.after(() => fs.rm(out, { recursive: true, force: true }));
+  await fs.writeFile(path.join(out, 'fake-transcribe-control.json'), JSON.stringify({ delayMs: 2500, stderr: 'audio processing started' }));
+  const timeout = /Whisper transcription timed out after 2 s \(timeoutMs=2000\).*CUDA.*increase timeoutMs.*shorter clips/;
+  const request = { url: 'https://example.test/video' };
+  const config = base(out, ['--fail-subs']);
+  const task = understand(request, { ...config, timeoutMs: 2000 });
+  const checks = await Promise.allSettled([
+    waitFor(() => getActiveJobIds().some((id) => getJobStatus(id).message.includes('Long CPU transcriptions may time out.')), 3000),
+    assert.rejects(task, timeout),
+  ]);
+  for (const check of checks) {
+    if (check.status === 'rejected') throw check.reason;
+  }
+  const [jobDir] = (await fs.readdir(out, { withFileTypes: true })).filter((entry) => entry.isDirectory());
+  const files = await fs.readdir(path.join(out, jobDir.name));
+  assert.deepEqual(files, ['metadata.json']);
+  const metadata = JSON.parse(await fs.readFile(path.join(out, jobDir.name, 'metadata.json'), 'utf8'));
+  assert.equal(metadata.status, 'failed');
+  assert.match(metadata.error, timeout);
+  assert.match(metadata.error, /audio processing started/);
+  const retried = await understand(request, { ...config, timeoutMs: 5000 });
+  assert.equal(await fs.readFile(retried.transcriptPath, 'utf8'), 'Fallback transcript.');
 });
 
 test('failed task records metadata and removes partial files', async () => {

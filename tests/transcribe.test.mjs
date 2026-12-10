@@ -30,13 +30,14 @@ class Segment:
     end = 1
     text = 'offline fallback'
 class WhisperModel:
-    def __init__(self, model, device, compute_type):
+    def __init__(self, model, device, compute_type, local_files_only):
+        assert local_files_only
         if device == 'cuda':
             raise RuntimeError('CUDA initialization failed at C:/private/token-abcdefghijklmnopqrstuvwxyz123456')
     def transcribe(self, audio):
         return [Segment()], Info()
 `,
-    ['--model', 'large-v3'],
+    ['--model', 'large-v3', '--local-files-only'],
   );
   try {
     assert.equal(run.result.status, 0, run.result.stderr);
@@ -53,7 +54,8 @@ class WhisperModel:
 test('reports final fallback failure without traceback and preserves existing output', async () => {
   const run = await runWithFakeWhisper(
     String.raw`class WhisperModel:
-    def __init__(self, model, device, compute_type):
+    def __init__(self, model, device, compute_type, local_files_only):
+        assert not local_files_only
         if device == 'cuda':
             raise RuntimeError('CUDA initialization failed')
         raise RuntimeError('CPU failed with secret=super-secret-token')

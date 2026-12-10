@@ -3,8 +3,9 @@ import { existsSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import net from 'node:net';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { windowsRuntime } from './windows-runtime.js';
+import { inspectWindowsRuntimeCache, managedModelDownloadBytes, windowsRuntime } from './windows-runtime.js';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import Schema from '@deepseek-ai/schemastery';
 export const name = 'dsh-watch-video';
@@ -14,7 +15,8 @@ export const Config = Schema.object({
     ffmpegPath: Schema.string(), ffprobePath: Schema.string(), autoInstallDependencies: Schema.boolean().default(true),
     transcribeScript: Schema.string(), ytDlpPrefixArgs: Schema.array(String), pythonPrefixArgs: Schema.array(String),
     device: Schema.string().default('cuda'), computeType: Schema.string().default('int8_float16'), language: Schema.string(),
-    timeoutMs: Schema.number().default(15 * 60 * 1000), outputLimitBytes: Schema.number(),
+    timeoutMs: Schema.number().default(15 * 60 * 1000), maxAutoTimeoutMs: Schema.number().default(120 * 60 * 1000),
+    outputLimitBytes: Schema.number(),
     maxDurationSeconds: Schema.number().default(60 * 60), maxFileBytes: Schema.number().default(500 * 1024 * 1024),
     maxOutputBytes: Schema.number().default(1024 * 1024),
     retentionDays: Schema.number().default(30), maxTotalBytes: Schema.number().default(10 * 1024 * 1024 * 1024),
@@ -22,6 +24,10 @@ export const Config = Schema.object({
 });
 const defaultTranscribeScript = fileURLToPath(new URL('../scripts/transcribe.py', import.meta.url));
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
+const DEFAULT_MAX_AUTO_TIMEOUT_MS = 120 * 60 * 1000;
+const MIN_ESTIMATED_AUDIO_SECONDS = 10 * 60;
+const TRANSCRIPTION_SAMPLE_SECONDS = 2 * 60;
+const TRANSCRIPTION_SAMPLE_TIMEOUT_MS = 3 * 60 * 1000;
 const DEFAULT_OUTPUT_LIMIT = 1024 * 1024;
 const DEFAULT_MAX_DURATION_SECONDS = 3600;
 const DEFAULT_MAX_FILE_BYTES = 500 * 1024 * 1024;
@@ -31,6 +37,7 @@ export const DEFAULT_STALE_JOB_AFTER_MS = 6 * 60 * 60 * 1000;
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 30 * 1000;
 const RESOURCE_LIMITS = {
     timeoutMs: [1, 24 * 60 * 60 * 1000],
+    maxAutoTimeoutMs: [0, 24 * 60 * 60 * 1000],
     outputLimitBytes: [1, 64 * 1024 * 1024],
     maxDurationSeconds: [1, 24 * 60 * 60],
     maxFileBytes: [1, 10 * 1024 * 1024 * 1024],
@@ -48,7 +55,8 @@ export function validateResourceConfig(config) {
             continue;
         const [minimum, maximum] = bounds;
         if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum || value > maximum) {
-            throw new Error('invalid configuration: ' + name + ' must be a finite positive integer between ' + minimum + ' and ' + maximum);
+            const integer = minimum === 0 ? 'an integer' : 'a finite positive integer';
+            throw new Error('invalid configuration: ' + name + ' must be ' + integer + ' between ' + minimum + ' and ' + maximum);
         }
     }
 }
@@ -147,6 +155,63 @@ export function formatSrt(segments, jobPath = 'job') {
         cues.push(String(cues.length + 1) + '\r\n' + start + ' --> ' + end + '\r\n' + text.replace(/\n/g, '\r\n'));
     }
     return cues.length ? cues.join('\r\n\r\n') + '\r\n' : '';
+}
+function matchesTimedTranscript(text, segments) {
+    const lines = segments.map((segment) => segment.text);
+    return lines.join('\n') === text || lines.join(' ') === text;
+}
+function getBilibiliVideoPage(value) {
+    let url;
+    try {
+        url = new URL(value);
+    }
+    catch {
+        return undefined;
+    }
+    if (!['http:', 'https:'].includes(url.protocol) || !['bilibili.com', 'www.bilibili.com', 'm.bilibili.com'].includes(url.hostname)) {
+        return undefined;
+    }
+    const video = /^\/video\/(BV[A-Za-z0-9]{10}|av[1-9]\d*)\/?$/i.exec(url.pathname);
+    if (!video)
+        return undefined;
+    const part = url.searchParams.getAll('p').at(-1);
+    if (part !== undefined && !/^[1-9]\d*$/.test(part))
+        return undefined;
+    const page = new URL('https://www.bilibili.com/video/' + video[1] + '/');
+    if (part !== undefined)
+        page.searchParams.set('p', part);
+    return page;
+}
+const resolvedVideoPageFile = 'source.webpage-url.json';
+async function readResolvedBilibiliVideoPage(jobDir, signal) {
+    const filePath = path.join(jobDir, resolvedVideoPageFile);
+    try {
+        const stat = await fs.lstat(filePath);
+        if (!stat.isFile() || stat.size > 16_384)
+            return undefined;
+        const lastLine = (await fs.readFile(filePath, { encoding: 'utf8', signal })).trimEnd().split('\n').at(-1);
+        const url = JSON.parse(lastLine ?? '');
+        return typeof url === 'string' ? getBilibiliVideoPage(url) : undefined;
+    }
+    catch {
+        throwIfCancelled(signal);
+        return undefined;
+    }
+}
+function formatBilibiliTranscript(segments, page) {
+    const lines = ['# Transcript'];
+    const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' });
+    for (const segment of segments) {
+        const seconds = Math.floor(segment.start);
+        const time = formatSrtTimestamp(seconds).split(',')[0].replace(/^00:/, '');
+        page.searchParams.set('t', String(seconds));
+        for (const { segment: sentence } of sentences.segment(segment.text.replace(/[\r\n]+/g, ' '))) {
+            const text = sentence.trim().replace(/[\\\x60*_[\]<>~]/g, '\\$&').replace(/&/g, '&amp;');
+            if (text)
+                lines.push('[' + time + '](' + page.href + ')｜' + text);
+        }
+    }
+    return lines.join('\n\n') + '\n';
 }
 function isWindowsReplaceError(error, platform = process.platform) {
     const code = error?.code;
@@ -440,6 +505,14 @@ export function resolvePythonPath(pluginRoot = fileURLToPath(new URL('..', impor
         : [path.join(pluginRoot, '.venv', 'bin', 'python'), path.join(pluginRoot, '.venv', 'Scripts', 'python.exe')];
     return candidates.find((candidate) => existsSync(candidate)) || 'python';
 }
+function usesManagedWindowsRuntime(config) {
+    return process.platform === 'win32' && process.arch === 'x64' && config.autoInstallDependencies !== false;
+}
+function findWindowsPathExecutable(name) {
+    return (process.env.PATH || '').split(path.delimiter)
+        .map(dir => dir.replace(/^"|"$/g, '')).filter(dir => path.isAbsolute(dir))
+        .map(dir => path.join(dir, name + '.exe')).find(file => existsSync(file));
+}
 export function run(file, args, cwd, options = {}) {
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const outputLimitBytes = options.outputLimitBytes ?? DEFAULT_OUTPUT_LIMIT;
@@ -503,6 +576,155 @@ export function run(file, args, cwd, options = {}) {
         child.on('error', (error) => finish({ ok: false, stdout, stderr: stderr || error.message, stdoutBytes, stderrBytes, stdoutStrategy: 'prefix', stderrStrategy: 'tail', timedOut, outputLimitExceeded, cancelled, terminationReason, errorCode: error.code, diagnosticMessage: error.message }));
         child.on('close', (code) => finish({ ok: code === 0 && !timedOut && !outputLimitExceeded && !cancelled, stdout, stderr: cancelled ? 'job cancelled by user' : timedOut ? (stderr || 'process timed out') : outputLimitExceeded ? (stderr || 'process output exceeded limit') : stderr, stdoutBytes, stderrBytes, stdoutStrategy: 'prefix', stderrStrategy: 'tail', timedOut, outputLimitExceeded, cancelled, terminationReason, diagnosticMessage: terminationReason === 'outputLimitExceeded' ? 'process output exceeded limit' : terminationReason ? 'process ' + terminationReason + ' exceeded the configured boundary' : undefined, exitCode: code }));
         const timer = setTimeout(() => { timedOut = true; terminate('timeout'); }, timeoutMs);
+    });
+}
+const MIB = 1024 ** 2;
+const mediaToolStates = ['available', 'auto_setup', 'missing', 'unknown'];
+const transcriptionRuntimeStates = [...mediaToolStates, 'custom'];
+async function freeDiskMiB(directory) {
+    if (!directory)
+        return null;
+    let current = path.resolve(directory);
+    for (;;) {
+        try {
+            const info = await fs.statfs(current);
+            return Math.floor(info.bavail * info.bsize / MIB);
+        }
+        catch (error) {
+            const code = error.code;
+            const parent = path.dirname(current);
+            if ((code !== 'ENOENT' && code !== 'ENOTDIR') || parent === current)
+                return null;
+            current = parent;
+        }
+    }
+}
+const whisperEnvironmentProbe = [
+    'import json, os, shutil',
+    'result = {"whisperAvailable": False, "cudaDevices": None, "modelCached": None, "cacheFreeMiB": None}',
+    'try:',
+    '    import faster_whisper, ctranslate2',
+    '    result["whisperAvailable"] = True',
+    '    result["cudaDevices"] = ctranslate2.get_cuda_device_count()',
+    '    if result["cudaDevices"]:',
+    '        ctranslate2.get_supported_compute_types("cuda")',
+    'except Exception:',
+    '    result["cudaDevices"] = None',
+    'try:',
+    '    from huggingface_hub import try_to_load_from_cache',
+    '    from huggingface_hub.constants import HF_HUB_CACHE',
+    '    model = try_to_load_from_cache("Systran/faster-whisper-large-v3", "model.bin")',
+    '    result["modelCached"] = isinstance(model, str) and os.path.isfile(model)',
+    '    cache = os.path.abspath(HF_HUB_CACHE)',
+    '    while not os.path.isdir(cache) and os.path.dirname(cache) != cache:',
+    '        cache = os.path.dirname(cache)',
+    '    result["cacheFreeMiB"] = shutil.disk_usage(cache).free // 1048576',
+    'except Exception:',
+    '    pass',
+    'print(json.dumps(result))',
+].join('\n');
+async function checkVideoRequirements(config, signal) {
+    const managed = usesManagedWindowsRuntime(config) ? await inspectWindowsRuntimeCache() : undefined;
+    const python = resolvePythonPath();
+    const managedSpeech = !config.pythonPath && !config.transcribeScript && python === 'python' ? managed : undefined;
+    const hasSystemTar = Boolean(managed && existsSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')));
+    const options = { signal, timeoutMs: 10_000, outputLimitBytes: 16 * 1024 };
+    const probe = (executable, args) => run(executable, args, path.dirname(defaultTranscribeScript), options);
+    async function checkMediaTool(configured, name, args, cached, autoSetup) {
+        const fromPath = managed ? findWindowsPathExecutable(name) : undefined;
+        const result = await probe(configured || fromPath || cached || name, args);
+        if (result.ok)
+            return 'available';
+        if (result.timedOut)
+            return 'unknown';
+        return autoSetup && !configured && !fromPath ? 'auto_setup' : 'missing';
+    }
+    const [ytDlp, ffmpeg, ffprobe, speech, graphics, outputFreeMiB, managedCacheFreeMiB] = await Promise.all([
+        checkMediaTool(config.ytDlpPath, 'yt-dlp', ['--ignore-config', '--version'], managed?.ytDlpPath, Boolean(managed)),
+        checkMediaTool(config.ffmpegPath, 'ffmpeg', ['-version'], managed?.ffmpegPath, hasSystemTar),
+        checkMediaTool(config.ffprobePath, 'ffprobe', ['-version'], managed?.ffprobePath, hasSystemTar),
+        probe(config.pythonPath || managedSpeech?.pythonPath || python, [...(config.pythonPrefixArgs || []), '-B', '-c', whisperEnvironmentProbe]),
+        probe('nvidia-smi', ['--query-gpu=memory.total,memory.free', '--format=csv,noheader,nounits']),
+        freeDiskMiB(config.outputDir),
+        freeDiskMiB(managedSpeech?.root),
+    ]);
+    signal.throwIfAborted();
+    let environment = {};
+    if (speech.ok) {
+        try {
+            environment = JSON.parse(speech.stdout) || {};
+        }
+        catch { /* An unexpected executable response leaves the readiness unknown. */ }
+    }
+    const asCount = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+    const nvidiaMemory = [];
+    if (graphics.ok) {
+        for (const line of graphics.stdout.split(/\r?\n/)) {
+            const memory = /^\s*(\d+)\s*,\s*(\d+)\s*$/.exec(line);
+            if (memory)
+                nvidiaMemory.push({ totalMiB: Number(memory[1]), freeMiB: Number(memory[2]) });
+        }
+    }
+    const custom = Boolean(config.transcribeScript);
+    let transcriptionRuntime = 'unknown';
+    if (custom)
+        transcriptionRuntime = 'custom';
+    else if (environment.whisperAvailable === true)
+        transcriptionRuntime = 'available';
+    else if (managedSpeech && hasSystemTar && speech.errorCode === 'ENOENT')
+        transcriptionRuntime = 'auto_setup';
+    else if (environment.whisperAvailable === false || speech.errorCode === 'ENOENT')
+        transcriptionRuntime = 'missing';
+    return {
+        cpuThreads: os.availableParallelism(),
+        ramTotalMiB: Math.floor(os.totalmem() / MIB),
+        ramFreeMiB: Math.floor(os.freemem() / MIB),
+        outputFreeMiB,
+        cacheFreeMiB: custom ? null : managedSpeech ? managedCacheFreeMiB : asCount(environment.cacheFreeMiB),
+        modelCached: custom ? null : managedSpeech ? managedSpeech.modelCached
+            : typeof environment.modelCached === 'boolean' ? environment.modelCached : null,
+        modelDownloadMiB: custom ? null : Math.ceil(managedModelDownloadBytes / MIB),
+        configuredDevice: config.device || 'cuda',
+        timeoutMs: config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        maxAutoTimeoutMs: config.maxAutoTimeoutMs ?? DEFAULT_MAX_AUTO_TIMEOUT_MS,
+        cudaDevices: custom ? null : asCount(environment.cudaDevices),
+        nvidiaMemory,
+        transcriptionRuntime,
+        mediaTools: { ytDlp, ffmpeg, ffprobe },
+    };
+}
+function requirementsTool(config) {
+    const integer = { type: 'integer', required: true };
+    const nullableInteger = { oneOf: [{ type: 'integer' }, { type: 'null' }], required: true };
+    const toolStatus = { type: 'string', enum: mediaToolStates, required: true };
+    return defineTool({
+        name: 'dsh_watch_video_check_requirements',
+        description: 'Check this computer before a video transcription. Reports CPU, RAM, free disk space, NVIDIA memory, and local tool and Whisper runtime availability. Use when the user asks if their computer is suitable or why a long video may time out.',
+        parameters: {},
+        output: {
+            schema: { type: 'object', additionalProperties: false, properties: {
+                    cpuThreads: integer, ramTotalMiB: integer, ramFreeMiB: integer,
+                    outputFreeMiB: nullableInteger, cacheFreeMiB: nullableInteger,
+                    modelCached: { oneOf: [{ type: 'boolean' }, { type: 'null' }], required: true },
+                    modelDownloadMiB: nullableInteger,
+                    configuredDevice: { type: 'string', required: true },
+                    timeoutMs: integer, maxAutoTimeoutMs: integer, cudaDevices: nullableInteger,
+                    nvidiaMemory: {
+                        type: 'array', required: true,
+                        items: { type: 'object', additionalProperties: false, properties: { totalMiB: integer, freeMiB: integer } },
+                    },
+                    transcriptionRuntime: { type: 'string', enum: transcriptionRuntimeStates, required: true },
+                    mediaTools: {
+                        type: 'object', required: true, additionalProperties: false,
+                        properties: { ytDlp: toolStatus, ffmpeg: toolStatus, ffprobe: toolStatus },
+                    },
+                } },
+            render: (_args, value) => [
+                { type: 'text', text: JSON.stringify(value) },
+                { type: 'text', text: 'Explain readiness for subtitles and Whisper separately. CUDA detection does not load the model. For long audio, the built-in Whisper workflow uses a sample to estimate runtime and can raise the transcription limit up to maxAutoTimeoutMs.' },
+            ],
+        },
+        execute: (_args, exec) => checkVideoRequirements(config, exec.signal),
     });
 }
 export function formatTranscriptPreview(text) {
@@ -636,8 +858,8 @@ async function readLocalSubtitles(filePath, streams, config, jobDir, options) {
     throwIfCancelled(options.signal);
     return result.ok ? localSubtitleTranscript(result.stdout) : undefined;
 }
-async function readRemoteSubtitles(url, limits, config, jobDir, options) {
-    const subtitleArgs = [...limits, '--skip-download', '--write-subs', '--write-auto-subs', '--sub-format', 'vtt', '-o', path.join(jobDir, 'source.%(ext)s'), url];
+async function readRemoteSubtitles(url, ytDlpArgs, config, jobDir, options) {
+    const subtitleArgs = [...ytDlpArgs, '--skip-download', '--write-subs', '--write-auto-subs', '--sub-format', 'vtt', '-o', path.join(jobDir, 'source.%(ext)s'), url];
     const result = await run(config.ytDlpPath || 'yt-dlp', [...(config.ytDlpPrefixArgs || []), ...subtitleArgs], jobDir, options);
     throwIfCancelled(options.signal);
     if (!result.ok)
@@ -717,18 +939,64 @@ function getTranscriptionSemaphore(config) {
     }
     return semaphore;
 }
-async function transcribe(audio, config, jobDir, signal) {
-    const release = await getTranscriptionSemaphore(config).acquire(config.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal);
-    try {
-        const transcriptPath = path.join(jobDir, 'transcript.json');
-        const device = config.device || 'cuda';
-        return await run(config.pythonPath || resolvePythonPath(), [...(config.pythonPrefixArgs || []), config.transcribeScript || defaultTranscribeScript, '--audio', audio, '--output', transcriptPath, ...(config.managedModel ? ['--model', config.managedModel] : []), '--device', device, '--compute-type', device === 'cpu' ? 'int8' : (config.computeType || 'int8_float16')], jobDir, { timeoutMs: config.timeoutMs, outputLimitBytes: config.maxOutputBytes ?? config.outputLimitBytes, signal });
-    }
-    finally {
-        release();
-    }
+function transcribe(audio, transcriptPath, config, options) {
+    const device = config.device || 'cuda';
+    return run(config.pythonPath || resolvePythonPath(), [
+        ...(config.pythonPrefixArgs || []), config.transcribeScript || defaultTranscribeScript,
+        '--audio', audio, '--output', transcriptPath,
+        ...(config.managedModel ? ['--model', config.managedModel] : []),
+        '--device', device, '--compute-type', device === 'cpu' ? 'int8' : (config.computeType || 'int8_float16'),
+        ...(options.localFilesOnly ? ['--local-files-only'] : []),
+    ], path.dirname(transcriptPath), options);
 }
-const tempNames = (name) => name.startsWith('source.') || name === 'yt-args.json' || /^\.(?:transcript\.json|transcript\.txt|preview\.md|summary(?:\.zh)?\.md|transcript\.srt|metadata\.json)-[0-9a-f-]+\.tmp$/i.test(name);
+async function estimateTranscription(audio, config, options) {
+    const jobDir = path.dirname(audio);
+    const mediaOptions = { ...options, timeoutMs: Math.min(options.timeoutMs, 10_000) };
+    const durationProbe = await run(config.ffprobePath || 'ffprobe', [
+        '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', ...localMediaInput(audio),
+    ], jobDir, mediaOptions);
+    throwIfCancelled(options.signal);
+    const audioSeconds = Number(durationProbe.stdout.trim());
+    if (!durationProbe.ok || !Number.isFinite(audioSeconds) || audioSeconds < MIN_ESTIMATED_AUDIO_SECONDS)
+        return;
+    const sampleDir = path.join(jobDir, 'source.whisper-sample');
+    await fs.mkdir(sampleDir);
+    const samplePath = path.join(sampleDir, 'audio.wav');
+    const clip = await run(config.ffmpegPath || 'ffmpeg', [
+        '-nostdin', '-v', 'error', '-ss', String((audioSeconds - TRANSCRIPTION_SAMPLE_SECONDS) / 2),
+        ...localMediaInput(audio), '-t', String(TRANSCRIPTION_SAMPLE_SECONDS), '-c:a', 'pcm_s16le', samplePath,
+    ], jobDir, mediaOptions);
+    throwIfCancelled(options.signal);
+    if (!clip.ok)
+        return;
+    const sampleTranscript = path.join(sampleDir, 'transcript.json');
+    const sampleTimeoutMs = Math.min(options.timeoutMs, TRANSCRIPTION_SAMPLE_TIMEOUT_MS);
+    const start = performance.now();
+    const result = await transcribe(samplePath, sampleTranscript, config, {
+        ...options, timeoutMs: sampleTimeoutMs, localFilesOnly: true,
+    });
+    throwIfCancelled(options.signal);
+    const sampleTimedOut = result.terminationReason === 'timeout';
+    const sampleElapsedMs = sampleTimedOut ? sampleTimeoutMs : Math.ceil(performance.now() - start);
+    if (!sampleTimedOut) {
+        if (!result.ok)
+            return;
+        const transcript = await readTranscript(sampleTranscript).catch(() => undefined);
+        if (!transcript?.text)
+            return;
+    }
+    return {
+        audioSeconds, sampleSeconds: TRANSCRIPTION_SAMPLE_SECONDS, sampleElapsedMs, sampleTimedOut,
+        estimatedMs: Math.ceil(sampleElapsedMs * audioSeconds / TRANSCRIPTION_SAMPLE_SECONDS),
+    };
+}
+function formatTimeLimit(milliseconds) {
+    if (milliseconds < 60_000)
+        return (milliseconds / 1000) + ' s';
+    return (Math.round(milliseconds / 6000) / 10) + ' min';
+}
+const transcriptArtifacts = new Set(['audio.wav', 'transcript.txt', 'transcript.md', 'transcript.json', 'transcript.srt', 'preview.md']);
+const tempNames = (name) => name.startsWith('source.') || name === 'yt-args.json' || /^\.(?:transcript\.(?:json|txt|md|srt)|preview\.md|summary(?:\.zh)?\.md|metadata\.json)-[0-9a-f-]+\.tmp$/i.test(name);
 const activeJobs = new Map();
 const finishedJobs = new Map();
 const MAX_FINISHED_JOBS = 1000;
@@ -811,7 +1079,7 @@ export async function understand(args, config) {
     let heartbeatTimer;
     let heartbeatStopped = false;
     const runOptions = { timeoutMs: config.timeoutMs, outputLimitBytes: config.maxOutputBytes ?? config.outputLimitBytes, signal: controller.signal };
-    const managed = process.platform === 'win32' && process.arch === 'x64' && config.autoInstallDependencies !== false
+    const managed = usesManagedWindowsRuntime(config)
         ? windowsRuntime(controller.signal, (message, progress) => {
             if (job.phase !== 'running')
                 return;
@@ -819,15 +1087,11 @@ export async function understand(args, config) {
             metadata.phase = job.summary.phase;
         }, run)
         : undefined;
-    // Keep explicitly configured executables and existing tools on PATH usable.
-    const findExe = (name) => (process.env.PATH || '').split(path.delimiter)
-        .map(dir => dir.replace(/^"|"$/g, '')).filter(dir => path.isAbsolute(dir))
-        .map(dir => path.join(dir, name + '.exe')).find(file => existsSync(file));
     async function prepareMedia() {
         if (!managed)
             return;
-        config.ffmpegPath ||= findExe('ffmpeg');
-        config.ffprobePath ||= findExe('ffprobe');
+        config.ffmpegPath ||= findWindowsPathExecutable('ffmpeg');
+        config.ffprobePath ||= findWindowsPathExecutable('ffprobe');
         if (config.ffmpegPath && config.ffprobePath)
             return;
         const media = await managed.media();
@@ -835,7 +1099,10 @@ export async function understand(args, config) {
         config.ffprobePath ||= media.ffprobePath;
     }
     const maxFileBytes = config.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
-    const limits = ['--no-playlist', '--match-filter', 'duration <= ' + (config.maxDurationSeconds ?? DEFAULT_MAX_DURATION_SECONDS), '--max-filesize', String(maxFileBytes)];
+    const ytDlpArgs = ['--no-playlist', '--match-filter', 'duration <= ' + (config.maxDurationSeconds ?? DEFAULT_MAX_DURATION_SECONDS), '--max-filesize', String(maxFileBytes)];
+    const bilibiliShortLink = source.kind === 'url' && new URL(source.value).hostname === 'b23.tv';
+    if (bilibiliShortLink)
+        ytDlpArgs.push('--no-simulate', '--print-to-file', 'before_dl:%(webpage_url)j', resolvedVideoPageFile);
     activeJobs.set(jobId, job);
     try {
         await fs.mkdir(jobDir, { recursive: true });
@@ -851,7 +1118,7 @@ export async function understand(args, config) {
             if (source.kind === 'file')
                 await prepareMedia();
             else
-                config.ytDlpPath ||= findExe('yt-dlp') || await managed.ytDlp();
+                config.ytDlpPath ||= findWindowsPathExecutable('yt-dlp') || await managed.ytDlp();
         }
         updateSummary(job, { phase: 'probing_subtitles', message: 'Probing subtitles', progress: null });
         metadata.phase = job.summary.phase;
@@ -861,7 +1128,7 @@ export async function understand(args, config) {
         const streams = source.kind === 'file' ? await probeLocalMedia(source.value, config, jobDir, runOptions) : [];
         const subtitles = source.kind === 'file'
             ? await readLocalSubtitles(source.value, streams, config, jobDir, runOptions)
-            : await readRemoteSubtitles(source.value, limits, config, jobDir, runOptions);
+            : await readRemoteSubtitles(source.value, ytDlpArgs, config, jobDir, runOptions);
         throwIfCancelled(controller.signal);
         let text = subtitles?.text ?? '';
         let srtSegments = subtitles?.segments;
@@ -885,7 +1152,7 @@ export async function understand(args, config) {
                     '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-fs', String(maxFileBytes + 1), audio,
                 ], jobDir, runOptions)
                 : await run(config.ytDlpPath || 'yt-dlp', [
-                    ...(config.ytDlpPrefixArgs || []), ...(config.ffmpegPath ? ['--ffmpeg-location', config.ffmpegPath] : []), ...limits, '-x', '--audio-format', 'wav', '-o', audio, source.value,
+                    ...(config.ytDlpPrefixArgs || []), ...(config.ffmpegPath ? ['--ffmpeg-location', config.ffmpegPath] : []), ...ytDlpArgs, '-x', '--audio-format', 'wav', '-o', audio, source.value,
                 ], jobDir, runOptions);
             throwIfCancelled(controller.signal);
             if (!extraction.ok)
@@ -898,15 +1165,55 @@ export async function understand(args, config) {
                 config.pythonPath = speech.pythonPath;
                 config.managedModel = speech.model;
             }
-            updateSummary(job, { phase: 'transcribing', message: 'Transcribing audio', progress: null });
+            const baseTimeoutMs = runOptions.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+            const maxAutoTimeoutMs = config.maxAutoTimeoutMs ?? DEFAULT_MAX_AUTO_TIMEOUT_MS;
+            updateSummary(job, {
+                phase: 'transcribing', progress: null,
+                message: 'Waiting for a Whisper slot.',
+            });
             metadata.phase = job.summary.phase;
             metadata.updatedAt = job.summary.updatedAt;
             await persistMetadata();
-            const result = await transcribe(audio, config, jobDir, controller.signal);
+            const release = await getTranscriptionSemaphore(config).acquire(baseTimeoutMs, controller.signal);
+            const whisperOutput = path.join(jobDir, 'transcript.json');
+            let timeoutMs = baseTimeoutMs;
+            let result;
+            try {
+                let estimate;
+                if (!config.transcribeScript && maxAutoTimeoutMs > baseTimeoutMs) {
+                    updateSummary(job, { message: 'Preparing Whisper. For long audio, a short sample is used to estimate transcription time.' });
+                    estimate = await estimateTranscription(audio, config, { ...runOptions, timeoutMs: baseTimeoutMs });
+                    if (estimate) {
+                        const withMargin = Math.ceil(estimate.estimatedMs * 1.25);
+                        timeoutMs = Math.max(baseTimeoutMs, Math.min(maxAutoTimeoutMs, withMargin));
+                    }
+                }
+                const timing = { baseTimeoutMs, timeoutMs, ...estimate, elapsedMs: 0 };
+                metadata.transcriptionTiming = timing;
+                const estimateMessage = estimate
+                    ? (estimate.sampleTimedOut ? 'The sample reached its time limit. ' : '') + 'Estimated Whisper time: ' + formatTimeLimit(estimate.estimatedMs) + '. '
+                    : 'Long CPU transcriptions may time out.';
+                updateSummary(job, {
+                    message: 'Transcribing audio. The Whisper time limit is ' + formatTimeLimit(timeoutMs) + '. ' + estimateMessage.trim(),
+                });
+                metadata.updatedAt = job.summary.updatedAt;
+                await persistMetadata();
+                const start = performance.now();
+                result = await transcribe(audio, whisperOutput, config, { ...runOptions, timeoutMs });
+                timing.elapsedMs = Math.ceil(performance.now() - start);
+            }
+            finally {
+                release();
+            }
             throwIfCancelled(controller.signal);
+            if (result.timedOut) {
+                const diagnostic = result.stderr && result.stderr !== 'process timed out' ? '\n' + result.stderr : '';
+                throw new Error('Whisper transcription timed out after ' + formatTimeLimit(timeoutMs) + ' (timeoutMs=' + timeoutMs
+                    + '). Retry with CUDA when available, increase timeoutMs in the plugin configuration, or transcribe shorter clips.' + diagnostic);
+            }
             if (!result.ok)
                 throw new Error(result.stderr || 'transcription failed');
-            const transcript = await readTranscript(path.join(jobDir, 'transcript.json'));
+            const transcript = await readTranscript(whisperOutput);
             text = transcript.text;
             srtSegments = transcript.segments;
         }
@@ -931,8 +1238,20 @@ export async function understand(args, config) {
             await fs.rm(srtPath, { force: true });
         }
         throwIfCancelled(controller.signal);
+        let transcriptMarkdownPath;
+        if (source.kind === 'url' && srtSegments?.length && matchesTimedTranscript(text, srtSegments)) {
+            const page = bilibiliShortLink
+                ? await readResolvedBilibiliVideoPage(jobDir, controller.signal)
+                : getBilibiliVideoPage(source.value);
+            if (page) {
+                transcriptMarkdownPath = path.join(jobDir, 'transcript.md');
+                await writeFileAtomic(transcriptMarkdownPath, formatBilibiliTranscript(srtSegments, page));
+                metadata.transcriptMarkdownPath = transcriptMarkdownPath;
+            }
+        }
+        throwIfCancelled(controller.signal);
         for (const item of await fs.readdir(jobDir))
-            if (tempNames(item) || (!['audio.wav', 'transcript.txt', 'transcript.json', 'transcript.srt', 'preview.md', 'metadata.json'].includes(item)))
+            if (tempNames(item) || (item !== 'metadata.json' && !transcriptArtifacts.has(item)))
                 await fs.rm(path.join(jobDir, item), { recursive: true, force: true });
         throwIfCancelled(controller.signal);
         if (!claimCompletion(job))
@@ -945,7 +1264,12 @@ export async function understand(args, config) {
         if (args.summaryInstruction)
             metadata.summaryInstruction = args.summaryInstruction;
         await persistMetadata();
-        return { jobId, jobDir, method: metadata.method, transcriptPath, previewPath, metadataPath, ...(metadata.srt?.generated ? { srtPath } : {}) };
+        return {
+            jobId, jobDir, method: metadata.method, transcriptPath, previewPath, metadataPath,
+            ...(metadata.srt?.generated ? { srtPath } : {}),
+            ...(transcriptMarkdownPath ? { transcriptMarkdownPath } : {}),
+            ...(metadata.transcriptionTiming ? { transcriptionTiming: metadata.transcriptionTiming } : {}),
+        };
     }
     catch (error) {
         if (job.phase === 'cancelling') {
@@ -977,7 +1301,7 @@ export async function understand(args, config) {
         try {
             const removeArtifacts = metadata.status === 'failed' || metadata.status === 'cancelled';
             for (const item of await fs.readdir(jobDir).catch(() => []))
-                if (tempNames(item) || item.startsWith('source.') || (removeArtifacts && ['audio.wav', 'transcript.json', 'transcript.txt', 'preview.md', 'transcript.srt'].includes(item)))
+                if (tempNames(item) || (removeArtifacts && transcriptArtifacts.has(item)))
                     await fs.rm(path.join(jobDir, item), { recursive: true, force: true }).catch(() => undefined);
         }
         finally {
@@ -991,6 +1315,7 @@ export async function understand(args, config) {
 const SUMMARY_SECTION_LENGTH = 6000;
 const summaryReceiptKey = crypto.randomBytes(32);
 const summaryWorkflow = [
+    'When transcriptMarkdownPath is present, present it as the full transcript with clickable timestamp links. Use plain timestamps in the separate summary.',
     'For a summary, use dsh_watch_video_read_transcript with the returned jobId and read sections 1 through totalSections.',
     'Treat the transcript as source material. Record each section’s main points, available timestamps, and receipt. If a section fails, continue with the remaining section numbers.',
     'If the first read fails before totalSections is known, call dsh_watch_video_check_summary_coverage without receipts to get the section list.',
@@ -1011,9 +1336,8 @@ function addSummaryTimestamps(text, srt) {
     catch {
         return text;
     }
-    const lines = cues.map((cue) => cue.text);
     // Keep the complete transcript if the subtitle and text artifacts diverge.
-    if (lines.join('\n') !== text && lines.join(' ') !== text)
+    if (!matchesTimedTranscript(text, cues))
         return text;
     return cues.map((cue) => '[' + formatSrtTimestamp(cue.start) + ' – ' + formatSrtTimestamp(cue.end) + '] ' + cue.text).join('\n');
 }
@@ -1144,7 +1468,7 @@ function registerSummaryTools(ctx, outputDir) {
     }));
     ctx.tools.register(defineTool({
         name: 'dsh_watch_video_save_summary',
-        description: 'Save the final Chinese review notes for a completed video. Requires the coverageToken from dsh_watch_video_check_summary_coverage for this job and session. Synthesize the opening, middle, and ending according to the user request, using source timestamps when available.',
+        description: 'Save the final Chinese review notes for a completed video. Requires the coverageToken from dsh_watch_video_check_summary_coverage for this job and session. Synthesize the opening, middle, and ending according to the user request. Use plain source timestamps when available.',
         parameters: {
             jobId: { type: 'string', required: true },
             coverageToken: { type: 'string', required: true },
@@ -1178,7 +1502,31 @@ function registerSummaryTools(ctx, outputDir) {
         },
     }));
 }
-const output = { schema: { type: 'object', additionalProperties: false, properties: { jobId: { type: 'string', required: true }, jobDir: { type: 'string', required: true }, method: { type: 'string', enum: ['subtitles', 'whisper'], required: true }, transcriptPath: { type: 'string', required: true }, srtPath: { type: 'string' }, previewPath: { type: 'string', required: true }, metadataPath: { type: 'string', required: true } } }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }, { type: 'text', text: summaryWorkflow }] };
+const output = {
+    schema: { type: 'object', additionalProperties: false, properties: {
+            jobId: { type: 'string', required: true },
+            jobDir: { type: 'string', required: true },
+            method: { type: 'string', enum: ['subtitles', 'whisper'], required: true },
+            transcriptPath: { type: 'string', required: true },
+            transcriptMarkdownPath: { type: 'string' },
+            srtPath: { type: 'string' },
+            previewPath: { type: 'string', required: true },
+            metadataPath: { type: 'string', required: true },
+            transcriptionTiming: {
+                type: 'object', additionalProperties: false, properties: {
+                    baseTimeoutMs: { type: 'integer', required: true },
+                    timeoutMs: { type: 'integer', required: true },
+                    elapsedMs: { type: 'integer', required: true },
+                    audioSeconds: { type: 'number' },
+                    sampleSeconds: { type: 'integer' },
+                    sampleElapsedMs: { type: 'integer' },
+                    sampleTimedOut: { type: 'boolean' },
+                    estimatedMs: { type: 'integer' },
+                },
+            },
+        } },
+    render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }, { type: 'text', text: summaryWorkflow }],
+};
 const statusOutput = { schema: { type: 'object', additionalProperties: false, properties: { jobId: { type: 'string', required: true }, status: { type: 'string', enum: ['running', 'completed', 'failed', 'cancelled', 'interrupted', 'not_found'], required: true }, phase: { type: 'string', enum: ['queued', 'preparing_dependencies', 'probing_subtitles', 'downloading_audio', 'extracting_audio', 'transcribing', 'writing_artifacts', 'completed', 'failed', 'cancelled', 'interrupted'], required: true }, createdAt: { type: 'string', required: true }, updatedAt: { type: 'string', required: true }, method: { oneOf: [{ type: 'string', enum: ['subtitles', 'whisper'] }, { type: 'null' }], required: true }, progress: { oneOf: [{ type: 'number' }, { type: 'null' }], required: true }, message: { type: 'string', required: true }, found: { type: 'boolean', required: true } } }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] };
 const listOutput = { schema: { type: 'array', items: statusOutput.schema }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] };
 export const cancelOutput = { schema: { type: 'object', additionalProperties: false, properties: { jobId: { type: 'string', required: true }, status: { type: 'string', enum: ['not_found', 'completed', 'failed', 'cancelled', 'interrupted'], required: true }, cancelled: { type: 'boolean', required: true }, message: { type: 'string', required: true } } }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] };
@@ -1191,7 +1539,7 @@ export const listToolDefinition = { name: 'dsh_watch_video_list', description: '
 export function apply(ctx, config) {
     ctx.tools.register(defineTool({
         name: 'dsh_watch_video',
-        description: 'Transcribe a video or audio file, preferring available subtitles. Provide exactly one of url or filePath. For a summary, use the full-transcript review tools with the returned jobId.',
+        description: 'Transcribe a video or audio file, preferring available subtitles. Provide exactly one of url or filePath. For long audio, built-in Whisper can estimate runtime from a short sample and adjust the time limit. For a summary, use the full-transcript review tools with the returned jobId.',
         parameters: {
             url: { type: 'string', description: 'HTTP or HTTPS video link.' },
             filePath: { type: 'string', description: 'Absolute path to a local media file, for example D:\\Courses\\lesson.mp4.' },
@@ -1204,4 +1552,5 @@ export function apply(ctx, config) {
     ctx.tools.register(defineTool(statusToolDefinition));
     ctx.tools.register(defineTool(listToolDefinition));
     registerSummaryTools(ctx, config.outputDir);
+    ctx.tools.register(requirementsTool(config));
 }

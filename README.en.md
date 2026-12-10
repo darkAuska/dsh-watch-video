@@ -9,6 +9,7 @@ Subtitle-first video transcription for DeepSeek Harness. It uses subtitles when 
 - HTTP(S) video input through `yt-dlp`.
 - Local video and audio through an absolute `filePath`, with same-name SRT/VTT files and embedded text subtitles preferred before Whisper.
 - Subtitle-first processing with Whisper fallback.
+- Bilibili transcripts with aligned timings also include `transcript.md`. Each sentence links to the start of its caption on the original video page, including the selected part.
 - SRT, text, JSON, Markdown preview, and metadata artifacts. Completed review notes are saved separately to `summary.zh.md`.
 - Cancellable jobs with status and list tools.
 - Windows, Linux, and macOS support with process-tree cleanup.
@@ -32,6 +33,8 @@ In Harness, open **Plugins**, select **Add plugin**, and install from `https://g
 
 Harness returns the output paths. The default location is `video-understand/jobs/<jobId>/` under the Harness home directory.
 
+If audio is at least 10 minutes and requires the built-in Whisper workflow, the plugin times a two-minute sample from the middle. It adds 25% to the estimate and raises the job's time limit if needed, up to `maxAutoTimeoutMs` (two hours by default). The base `timeoutMs` is 15 minutes by default. Set `maxAutoTimeoutMs: 0` to use the fixed base limit. If a job still times out, try shorter clips or set a longer base limit. The [CPU-only example](README.zh.md#只有-cpu-的电脑) shows how to set one hour.
+
 ## Tools
 
 - `dsh_watch_video` accepts one `url` or one local `filePath`.
@@ -41,6 +44,7 @@ Harness returns the output paths. The default location is `video-understand/jobs
 - `dsh_watch_video_read_transcript` reads transcript sections by number and returns a receipt for each. A failed section can be retried by its number.
 - `dsh_watch_video_check_summary_coverage` identifies missing sections from the collected receipts. Retry those sections and check again to get a `coverageToken`.
 - `dsh_watch_video_save_summary` saves the Chinese Markdown notes after validating full transcript coverage for the current session and transcript.
+- `dsh_watch_video_check_requirements` checks local media tools, available memory and storage, CUDA detection, the default model cache, and configured transcription limits.
 
 ## Verification
 
