@@ -8,7 +8,7 @@
 
 ## Windows x64 联网安装
 
-在 DeepSeek Harness 的「添加插件」中输入 `https://github.com/darkAuska/dsh-watch-video.git`，安装完成后即可在对话中提交视频。Windows 10/11 x64 使用系统自带的 tar.exe 解压已校验的组件。网页字幕只需 yt-dlp，本地媒体和音频提取使用 FFmpeg/FFprobe；可用字幕会跳过整个语音识别环境。首次需要语音识别时，从 Python.org、PyPI 和 Hugging Face 下载独立运行环境与约 3.1 GB 的 large-v3 权重。
+按[安装和更新步骤](README.md#在-harness-中安装和更新)在 Harness 中启用插件，即可在对话中提交视频。Windows 10/11 x64 使用系统自带的 tar.exe 解压已校验的组件。网页字幕只需 yt-dlp，本地媒体和音频提取使用 FFmpeg/FFprobe；可用字幕会跳过整个语音识别环境。首次需要语音识别时，从 Python.org、PyPI 和 Hugging Face 下载独立运行环境与约 3.1 GB 的 large-v3 权重。
 
 组件缓存位于 `%LOCALAPPDATA%\dsh-watch-video\runtime`，独立于任务目录。安装按版本隔离，校验完成后才发布到缓存。可用 status/list 查询 `preparing_dependencies` 阶段；单文件下载显示百分比，安装和解压阶段显示文字。中断或校验失败后重新提交任务即可重试，已完成的组件会复用。第一次转写需预留数 GB 空间。
 

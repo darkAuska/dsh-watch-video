@@ -13,17 +13,19 @@
 - **中文复习笔记。** Harness 逐段读取全文，检查覆盖范围，按段号补读遗漏或失败的段落，再保存正式总结。
 - **查看和取消任务。** 可以列出任务、查询状态及依赖下载进度，也可以取消正在运行的任务。
 
-## 安装
+## 在 Harness 中安装和更新
 
 插件 `0.1.4` 适配 DeepSeek Harness `0.2.2-rc.5`。
 
-1. 在 Harness 左侧点 **插件**，再点 **添加插件**。
-2. 粘贴下方 Git 地址，点击 **安装**。也可以粘贴本地 `.tgz` 安装包的完整路径。
-3. 确认 `dsh-watch-video` 已启用。生成中文笔记需要 Harness 连接可用模型。
+1. 在 **插件 → 实验性插件** 启用 **自定义插件索引**。
+2. 打开 **发现 → 添加索引源**，粘贴下面的地址。
+3. 找到 **视频转录与笔记**，点击 **安装**并启用。以后在 **发现** 刷新，看到 **更新** 就可以直接点。生成中文笔记需要 Harness 连接可用模型。
 
 ```text
-https://github.com/darkAuska/dsh-watch-video.git
+https://raw.githubusercontent.com/darkAuska/dsh-watch-video/plugin-index/index.json
 ```
+
+已有旧版时，先添加索引。若有新版本却没有可点击的 **更新** 按钮，例如原来从本地 `.tgz` 安装，请在 **已安装** 卸载旧插件，再从 **发现** 安装一次。也可以继续通过 **添加插件** 输入仓库的 Git 地址或本地 `.tgz` 文件的完整路径安装。
 
 Windows 10/11 x64 会按需准备媒体工具。首次自动准备语音转写环境时，会获取独立 Python 和约 3.1 GB 的模型权重，之后复用缓存。Linux、macOS 和其他 Windows 架构可按[手动安装说明](README.zh.md#其他平台与手动安装)准备依赖。
 
@@ -97,7 +99,7 @@ YouTube、哔哩哔哩等站点的视频链接可用同样方式提交，能否�
 
 ## 从源码构建和验证
 
-使用 Node.js 20 或更高版本。在仓库根目录执行以下命令，最后一步会生成可在 Harness 安装的 `dsh-watch-video-0.1.4.tgz`。
+使用 Node.js 20 或更高版本。在仓库根目录执行以下命令，最后一步会生成可在 Harness 安装的 `.tgz`。
 
 ```powershell
 npm ci
@@ -107,4 +109,6 @@ npm run verify:pack
 npm pack
 ```
 
-`npm test` 会构建插件并执行测试。修改 TypeScript 后，应提交重新生成的 `dist/index.js`，供 GitHub 安装使用。更多依赖、配置和故障排查说明见[完整中文文档](README.zh.md)。
+`npm test` 会构建插件并执行测试。修改 TypeScript 后，应提交重新生成的 `dist/` 文件，供 GitHub 安装使用。更多依赖、配置和故障排查说明见[完整中文文档](README.zh.md)。
+
+发布新版本时，用 `npm version patch --no-git-tag-version` 更新 `package.json` 和 `package-lock.json`，例如从 `0.1.4` 升到 `0.1.5`。将版本文件和构建产物提交并推送到 `main`。CI 通过后会把这个版本及其 Git 提交加入 Harness 索引。同一个版本号固定对应第一次发布的提交，后续提交可在下一个版本中一起发布。

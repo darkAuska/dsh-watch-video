@@ -20,13 +20,13 @@ Child-process output is bounded independently per stream: `stdout` keeps a prefi
 
 ## Requirements
 
-On Windows 10/11 x64, install the Git URL in Harness and submit a URL or local file. The plugin provisions yt-dlp or FFmpeg/FFprobe on demand. Only speech recognition needs the private Python runtime and the approximately 3.1 GB large-v3 model. Task status reports component preparation and per-file download progress. Verified components are cached under the current user's LocalAppData. Set `autoInstallDependencies: false` for manual provisioning or configure explicit executable paths.
+On Windows 10/11 x64, install the plugin in Harness and submit a URL or local file. The plugin provisions yt-dlp or FFmpeg/FFprobe on demand. Only speech recognition needs the private Python runtime and the approximately 3.1 GB large-v3 model. Task status reports component preparation and per-file download progress. Verified components are cached under the current user's LocalAppData. Set `autoInstallDependencies: false` for manual provisioning or configure explicit executable paths.
 
 For manual installation and other platforms: building from source needs Node.js 20+. Web links need `yt-dlp`, local files need `ffmpeg` and `ffprobe`, and speech recognition needs Python 3.10+ with `faster-whisper`. The first Whisper run downloads the `large-v3` model.
 
 ## Quick start
 
-In Harness, open **Plugins**, select **Add plugin**, and install from `https://github.com/darkAuska/dsh-watch-video.git` or an absolute path to a local `.tgz` package. Enable the plugin and open a chat.
+In **Plugins → Experimental plugins**, turn on **Custom plugin indexes**. Open **Discover → Add index source** and enter `https://raw.githubusercontent.com/darkAuska/dsh-watch-video/plugin-index/index.json`. Install and enable **Watch Video**, then open a chat. To update later, refresh **Discover** and select **Update**. If a newer version is listed but your installation has no Update button, uninstall your old copy and install it once from Discover. **Add plugin** also accepts the Git URL `https://github.com/darkAuska/dsh-watch-video.git` or an absolute path to a local `.tgz` package.
 
 - **Web video.** “Use `dsh_watch_video` to transcribe this link. Read the entire transcript and save Chinese review notes with timestamps.”
 - **Local media.** “Use `dsh_watch_video` to transcribe the local file `D:\Courses\lesson.mp4` and generate an SRT when timestamps are available.”
