@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- 音频至少 **10 分钟**且没有可用字幕时，内置 Whisper 会从中间取 **2 分钟**试转并估算整段耗时。如果估算值加 **25% 余量**后超过基础时限（默认 **15 分钟**），插件会延长本次转写的时限，默认最多给到 **2 小时**。任务结果会记录估算值、正式时限和实际耗时。
+- 在 Harness 里说「请用 `dsh_watch_video_check_requirements` 检查我的电脑能不能转写长视频」，可查看媒体工具、Whisper、CUDA 和模型缓存是否就绪，以及当前可用的内存、显存和磁盘空间。
+- 带时间轴的 B 站逐字稿可输出为 `transcript.md`。点击每句话前的时间戳可打开原视频，跳到对应分 P 和字幕片段。
+
+如果正式转写仍超时，可以按章节提交，或调高 `timeoutMs`。要使用固定时限，可设定 `maxAutoTimeoutMs: 0`。详见[中文使用说明](README.zh.md#转写超时)。
+
+在 RTX 4060 Laptop GPU 上实测一段 10 分钟课程，将起始时限设为 30 秒后，插件估算整段需 2 分 3 秒，自动延长至 2 分 33 秒，实际用 2 分 2 秒完成转写。64 项测试全部通过。
+
 ## 0.1.4
 
 - Provision and cache verified Windows x64 media tools and a private transcription runtime on demand.
