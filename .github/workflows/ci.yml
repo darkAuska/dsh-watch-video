@@ -79,3 +79,53 @@ jobs:
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m 'Publish Harness plugin index'
           git -C "$index_dir" push origin "HEAD:$index_ref"
+
+  publish-npm:
+    if: github.repository == 'darkAuska/dsh-watch-video' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, windows-runtime]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: publish-npm
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Check if this version needs publishing
+        id: release
+        shell: bash
+        run: |
+          main_head=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [[ "$main_head" != "$GITHUB_SHA" ]]; then
+            echo 'A newer commit is already on main.'
+            exit 0
+          fi
+          node .github/scripts/check-npm-release.mjs
+      - name: Pack the verified build
+        if: steps.release.outputs.action == 'bootstrap' || steps.release.outputs.action == 'publish'
+        run: |
+          mkdir release
+          npm pack --pack-destination release
+      - name: Save the package for first-time publishing
+        if: steps.release.outputs.action == 'bootstrap'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-watch-video-npm
+          path: release/*.tgz
+          if-no-files-found: error
+      - name: Publish to npm using OIDC
+        if: steps.release.outputs.action == 'publish'
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          publish_args=(--access public)
+          if [[ "$PACKAGE_VERSION" == *-* ]]; then
+            publish_args+=(--tag next)
+          fi
+          npm publish release/*.tgz "${publish_args[@]}"

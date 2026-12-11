@@ -8,7 +8,7 @@
   "files": ["dist", "scripts", "cordis.patch.yml", "requirements.txt", "README.md", "README.en.md", "README.zh.md", "LICENSE", "SECURITY.md", "CHANGELOG.md"],
   "keywords": ["deepseek-harness", "dsh-plugin", "video", "transcription", "yt-dlp", "whisper"],
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/darkAuska/dsh-watch-video.git" },
+  "repository": { "type": "git", "url": "git+https://github.com/darkAuska/dsh-watch-video.git" },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
