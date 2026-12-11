@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "title": {
+    "en": "Watch Video for DeepSeek Harness",
+    "zh": "DeepSeek Harness 视频插件"
+  },
+  "plugins": [
+    {
+      "name": "dsh-watch-video",
+      "title": {
+        "en": "Watch Video",
+        "zh": "视频转录与笔记"
+      },
+      "description": {
+        "en": "Transcribe web videos and local media, and save review notes.",
+        "zh": "转录网页视频和本地媒体，生成带时间戳的字幕和复习笔记。"
+      },
+      "author": "darkAuska",
+      "homepage": "https://github.com/darkAuska/dsh-watch-video",
+      "repository": {
+        "url": "https://github.com/darkAuska/dsh-watch-video"
+      },
+      "versions": [
+        {
+          "version": "0.1.4",
+          "publishTimestamp": 1796947549,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/darkAuska/dsh-watch-video",
+            "commit": "7b08907cf6fbf654f3f1f145eae1db38a0a52d72"
+          },
+          "engines": {
+            "dsh": "0.2.2-rc.5"
+          }
+        }
+      ]
+    }
+  ]
+}
