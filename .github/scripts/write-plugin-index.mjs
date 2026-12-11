@@ -12,7 +12,7 @@ if (!semver.test(version) || !dsh?.bundle || !engines?.dsh) {
   throw new Error('The package must declare a valid version, a Harness bundle and its Harness compatibility.');
 }
 
-const url = repository.url.replace(/\.git$/, '');
+const url = repository.url.replace(/^git\+/, '').replace(/\.git$/, '');
 const [commit, timestamp] = execFileSync('git', ['show', '-s', '--format=%H%n%ct', 'HEAD'], { encoding: 'utf8' })
   .trim().split('\n');
 
