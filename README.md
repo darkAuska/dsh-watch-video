@@ -15,7 +15,7 @@
 
 ## 在 Harness 中安装和更新
 
-插件 `0.1.4` 适配 DeepSeek Harness `0.2.2-rc.5`。
+插件 `0.1.5` 支持 DeepSeek Harness `0.2.2-rc.5` 和 `0.3.0-rc.1`。
 
 ### 用包名安装
 
@@ -119,13 +119,13 @@ npm pack
 
 ## 发布新版本
 
-用 `npm version patch --no-git-tag-version` 更新 `package.json` 和 `package-lock.json`，例如从 `0.1.4` 升到 `0.1.5`。将版本文件和构建产物提交并推送到 `main`。CI 通过后会更新 Git 索引，并通过 npm Trusted Publishing 发布尚未发布的版本。预发布版本使用 npm 的 `next` 标签。同版本号的后续提交可在下一个版本中一起发布。
+用 `npm version patch --no-git-tag-version` 更新 `package.json` 和 `package-lock.json`，例如从 `0.1.5` 升到 `0.1.6`。将版本文件和构建产物提交并推送到 `main`。CI 通过后会更新 Git 索引，并通过 npm Trusted Publishing 发布尚未发布的版本。预发布版本使用 npm 的 `next` 标签。同版本号的后续提交可在下一个版本中一起发布。
 
 首次发布由 npm 包所有者完成一次。打开 GitHub Actions 中最新一次 `main` 的 CI，从 **Artifacts** 下载 `dsh-watch-video-npm` 并解压。在 `.tgz` 所在目录用自己的 npm 账号执行以下命令，并按提示完成双重验证。版本号以下载的文件名为准。
 
 ```powershell
 npm login
-npm publish ./dsh-watch-video-0.1.4.tgz --access public
+npm publish ./dsh-watch-video-0.1.5.tgz --access public
 ```
 
 发布完成后，到 npm 包的 **Settings → Trusted publishing** 添加 **GitHub Actions**，填写 `darkAuska`、`dsh-watch-video`、`ci.yml`，Environment 留空，允许 `npm publish`。配置后第一次自动发布需在两天内成功，后续版本由 CI 发布。[npm Trusted Publishing 文档](https://docs.npmjs.com/trusted-publishers/)

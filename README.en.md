@@ -26,6 +26,8 @@ For manual installation and other platforms: building from source needs Node.js 
 
 ## Quick start
 
+Plugin version `0.1.5` supports DeepSeek Harness `0.2.2-rc.5` and `0.3.0-rc.1`.
+
 **Install from npm.** Once the [npm package page](https://www.npmjs.com/package/dsh-watch-video) lists a release, open **Plugins → Add plugin**, enter `dsh-watch-video`, then install and enable it. Check for updates under **Plugins → Installed → dsh-watch-video → Versions**. To switch an existing Git or `.tgz` installation to this update path, uninstall it and add the package by name once.
 
 **Install from the Git index.** In **Plugins → Experimental plugins**, turn on **Custom plugin indexes**. Open **Discover → Add index source** and enter `https://raw.githubusercontent.com/darkAuska/dsh-watch-video/plugin-index/index.json`. Install and enable **Watch Video**, then open a chat. To update later, refresh **Discover** and select **Update**. If a newer version is listed but your installation has no Update button, uninstall your old copy and install it once from Discover. **Add plugin** also accepts the Git URL `https://github.com/darkAuska/dsh-watch-video.git` or an absolute path to a local `.tgz` package.
