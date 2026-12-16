@@ -7,6 +7,13 @@ import test from 'node:test';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { apply, cancelToolDefinition, cleanupArtifacts, getJobStatus, listJobs, readTranscript, understand, validateResourceConfig, validateTranscript } from '../dist/index.js';
 
+test('the market and tool peer ranges both include the SDK used to build the plugin', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const sdk = '@deepseek-ai/dsh-tools';
+  assert.equal(pkg.peerDependencies[sdk], pkg.engines.dsh);
+  assert.ok(pkg.engines.dsh.split(/\s*\|\|\s*/).includes(pkg.devDependencies[sdk]));
+});
+
 test('registers strict video job tool contracts', async () => {
   const cancel = cancelToolDefinition;
   assert.equal(cancel.name, 'dsh_watch_video_cancel'); assert.deepEqual(Object.keys(cancel.parameters), ['jobId']);

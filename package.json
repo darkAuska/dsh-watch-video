@@ -1,6 +1,6 @@
 {
   "name": "dsh-watch-video",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Subtitle-first transcription of web videos and local media files for DeepSeek Harness.",
   "type": "module",
   "main": "dist/index.js",
@@ -17,11 +17,11 @@
     "verify:pack": "node scripts/verify-pack.mjs",
     "doctor": "node scripts/doctor.mjs"
   },
-  "engines": { "node": ">=20", "dsh": "0.2.2-rc.5 || 0.3.0-rc.1" },
+  "engines": { "node": ">=20", "dsh": "0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3" },
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.1.0 || ~4.2.0",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3",
     "@deepseek-ai/schemastery": "~3.19.0 || ~3.20.0"
   },
   "peerDependenciesMeta": {
@@ -31,7 +31,7 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "~4.2.0",
-    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.3",
     "@deepseek-ai/schemastery": "~3.20.0",
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0"

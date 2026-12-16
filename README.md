@@ -15,23 +15,29 @@
 
 ## 在 Harness 中安装和更新
 
-插件 `0.1.5` 支持 DeepSeek Harness `0.2.2-rc.5` 和 `0.3.0-rc.1`。
+插件 `0.1.6` 支持 DeepSeek Harness `0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2` 和 `0.3.0-rc.3`。
 
-### 用包名安装
+### 用 Git 索引安装（推荐）
 
-[npm 包页面](https://www.npmjs.com/package/dsh-watch-video)显示已发布版本后，在 Harness 的 **插件 → 添加插件** 输入 `dsh-watch-video`，点击 **安装** 并启用。以后打开 **插件 → 已安装 → dsh-watch-video → 版本**，检查并安装更新。以前通过 Git 或 `.tgz` 安装的用户，如需改用这个更新入口，请卸载旧副本，再用包名安装一次。
-
-### 用 Git 索引安装
+请把下面的索引地址粘贴到 Harness 的「添加索引源」里。在浏览器里打开它只会显示插件清单。
 
 1. 在 **插件 → 实验性插件** 启用 **自定义插件索引**。
 2. 打开 **发现 → 添加索引源**，粘贴下面的地址。
-3. 找到 **视频转录与笔记**，点击 **安装**并启用。以后在 **发现** 刷新，看到 **更新** 就可以直接点。生成中文笔记需要 Harness 连接可用模型。
+3. 找到 **视频转录与笔记**，确认版本为 `0.1.6` 或更新版本，点击 **安装** 并启用。以后在 **发现** 刷新，看到 **更新** 就可以直接点。生成中文笔记需要 Harness 连接可用模型。
 
 ```text
 https://raw.githubusercontent.com/darkAuska/dsh-watch-video/plugin-index/index.json
 ```
 
-已有旧版时，先添加索引。若有新版本却没有可点击的 **更新** 按钮，例如原来从本地 `.tgz` 安装，请在 **已安装** 卸载旧插件，再从 **发现** 安装一次。也可以继续通过 **添加插件** 输入仓库的 Git 地址或本地 `.tgz` 文件的完整路径安装。
+已有旧版时，先添加索引。若有新版本却没有可点击的 **更新** 按钮，例如原来从本地 `.tgz` 安装，请在 **已安装** 卸载旧插件，再从 **发现** 安装一次。
+
+如果刷新后仍只看到 `0.1.5`，可以在 **插件 → 添加插件 → 安装第三方插件** 的「包名或地址」里粘贴仓库地址 `https://github.com/darkAuska/dsh-watch-video.git`，或输入本地新版 `.tgz` 文件的完整路径。
+
+### 用包名安装
+
+[npm 包页面](https://www.npmjs.com/package/dsh-watch-video)显示已发布版本后，在 Harness 的 **插件 → 添加插件** 输入 `dsh-watch-video`，点击 **安装** 并启用。以后打开 **插件 → 已安装 → dsh-watch-video → 版本**，检查并安装更新。以前通过 Git 或 `.tgz` 安装的用户，如需改用这个更新入口，请卸载旧副本，再用包名安装一次。
+
+### 运行环境
 
 Windows 10/11 x64 会按需准备媒体工具。首次自动准备语音转写环境时，会获取独立 Python 和约 3.1 GB 的模型权重，之后复用缓存。Linux、macOS 和其他 Windows 架构可按[手动安装说明](README.zh.md#其他平台与手动安装)准备依赖。
 
@@ -119,13 +125,13 @@ npm pack
 
 ## 发布新版本
 
-用 `npm version patch --no-git-tag-version` 更新 `package.json` 和 `package-lock.json`，例如从 `0.1.5` 升到 `0.1.6`。将版本文件和构建产物提交并推送到 `main`。CI 通过后会更新 Git 索引，并通过 npm Trusted Publishing 发布尚未发布的版本。预发布版本使用 npm 的 `next` 标签。同版本号的后续提交可在下一个版本中一起发布。
+用 `npm version patch --no-git-tag-version` 更新 `package.json` 和 `package-lock.json`，例如从 `0.1.6` 升到 `0.1.7`。将版本文件和构建产物提交并推送到 `main`。CI 通过后会更新 Git 索引，并通过 npm Trusted Publishing 发布尚未发布的版本。预发布版本使用 npm 的 `next` 标签。同版本号的后续提交可在下一个版本中一起发布。
 
 首次发布由 npm 包所有者完成一次。打开 GitHub Actions 中最新一次 `main` 的 CI，从 **Artifacts** 下载 `dsh-watch-video-npm` 并解压。在 `.tgz` 所在目录用自己的 npm 账号执行以下命令，并按提示完成双重验证。版本号以下载的文件名为准。
 
 ```powershell
 npm login
-npm publish ./dsh-watch-video-0.1.5.tgz --access public
+npm publish ./dsh-watch-video-0.1.6.tgz --access public
 ```
 
 发布完成后，到 npm 包的 **Settings → Trusted publishing** 添加 **GitHub Actions**，填写 `darkAuska`、`dsh-watch-video`、`ci.yml`，Environment 留空，允许 `npm publish`。配置后第一次自动发布需在两天内成功，后续版本由 CI 发布。[npm Trusted Publishing 文档](https://docs.npmjs.com/trusted-publishers/)
