@@ -22,6 +22,18 @@
       },
       "versions": [
         {
+          "version": "0.1.6",
+          "publishTimestamp": 1797425289,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/darkAuska/dsh-watch-video",
+            "commit": "52de84ca9e6c24d47db1f9addbc98d90ef23508d"
+          },
+          "engines": {
+            "dsh": "0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3"
+          }
+        },
+        {
           "version": "0.1.5",
           "publishTimestamp": 1797130431,
           "source": {
