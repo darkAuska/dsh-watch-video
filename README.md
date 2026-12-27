@@ -15,7 +15,7 @@
 
 ## 在 Harness 中安装和更新
 
-插件 `0.1.6` 支持 DeepSeek Harness `0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2` 和 `0.3.0-rc.3`。
+插件 `0.1.7` 支持 DeepSeek Harness **`0.4.0-rc.1`**、`0.3.0-rc.1` 至 `0.3.0-rc.5` 和 `0.2.2-rc.5`。
 
 ### 用 Git 索引安装（推荐）
 
@@ -23,7 +23,7 @@
 
 1. 在 **插件 → 实验性插件** 启用 **自定义插件索引**。
 2. 打开 **发现 → 添加索引源**，粘贴下面的地址。
-3. 找到 **视频转录与笔记**，确认版本为 `0.1.6` 或更新版本，点击 **安装** 并启用。以后在 **发现** 刷新，看到 **更新** 就可以直接点。生成中文笔记需要 Harness 连接可用模型。
+3. 找到 **视频转录与笔记**，确认版本为 `0.1.7` 或更新版本，点击 **安装** 并启用。以后在 **发现** 刷新，看到 **更新** 就可以直接点。生成中文笔记需要 Harness 连接可用模型。
 
 ```text
 https://raw.githubusercontent.com/darkAuska/dsh-watch-video/plugin-index/index.json
@@ -31,7 +31,7 @@ https://raw.githubusercontent.com/darkAuska/dsh-watch-video/plugin-index/index.j
 
 已有旧版时，先添加索引。若有新版本却没有可点击的 **更新** 按钮，例如原来从本地 `.tgz` 安装，请在 **已安装** 卸载旧插件，再从 **发现** 安装一次。
 
-如果刷新后仍只看到 `0.1.5`，可以在 **插件 → 添加插件 → 安装第三方插件** 的「包名或地址」里粘贴仓库地址 `https://github.com/darkAuska/dsh-watch-video.git`，或输入本地新版 `.tgz` 文件的完整路径。
+如果刷新后仍只看到 `0.1.6` 或更早版本，可以在 **插件 → 添加插件 → 安装第三方插件** 的「包名或地址」里粘贴仓库地址 `https://github.com/darkAuska/dsh-watch-video.git`，或输入本地新版 `.tgz` 文件的完整路径。
 
 ### 用包名安装
 
@@ -131,7 +131,7 @@ npm pack
 
 ```powershell
 npm login
-npm publish ./dsh-watch-video-0.1.6.tgz --access public
+npm publish ./dsh-watch-video-0.1.7.tgz --access public
 ```
 
 发布完成后，到 npm 包的 **Settings → Trusted publishing** 添加 **GitHub Actions**，填写 `darkAuska`、`dsh-watch-video`、`ci.yml`，Environment 留空，允许 `npm publish`。配置后第一次自动发布需在两天内成功，后续版本由 CI 发布。[npm Trusted Publishing 文档](https://docs.npmjs.com/trusted-publishers/)
