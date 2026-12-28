@@ -26,9 +26,9 @@ For manual installation and other platforms: building from source needs Node.js 
 
 ## Quick start
 
-Plugin version `0.1.7` supports DeepSeek Harness **`0.4.0-rc.1`**, `0.3.0-rc.1` through `0.3.0-rc.5`, and `0.2.2-rc.5`.
+Plugin version `0.1.8` supports DeepSeek Harness **`0.4.0-rc.1`**, `0.3.0-rc.1` through `0.3.0-rc.5`, and `0.2.2-rc.5`.
 
-**Install from the Git index (recommended).** In **Plugins → Experimental plugins**, turn on **Custom plugin indexes**. Open **Discover → Add index source** and enter `https://raw.githubusercontent.com/darkAuska/dsh-watch-video/plugin-index/index.json`. Opening the URL in a browser only displays the index. Install and enable **Watch Video** version `0.1.7` or later in Harness, then open a chat. To update later, refresh **Discover** and select **Update**. If a newer version is listed but your installation has no Update button, uninstall your old copy and install it once from Discover. **Add plugin** also accepts the Git URL `https://github.com/darkAuska/dsh-watch-video.git` or an absolute path to a local `.tgz` package.
+**Install from the Git index (recommended).** In **Plugins → Experimental plugins**, turn on **Custom plugin indexes**. Open **Discover → Add index source** and enter `https://raw.githubusercontent.com/darkAuska/dsh-watch-video/plugin-index/index.json`. Opening the URL in a browser only displays the index. Install and enable **Watch Video** version `0.1.8` or later in Harness, then open a chat. To update later, refresh **Discover** and select **Update**. If a newer version is listed but your installation has no Update button, uninstall your old copy and install it once from Discover. **Add plugin** also accepts the Git URL `https://github.com/darkAuska/dsh-watch-video.git` or an absolute path to a local `.tgz` package.
 
 **Install from npm.** Once the [npm package page](https://www.npmjs.com/package/dsh-watch-video) lists a release, open **Plugins → Add plugin**, enter `dsh-watch-video`, then install and enable it. Check for updates under **Plugins → Installed → dsh-watch-video → Versions**. To switch an existing Git or `.tgz` installation to this update path, uninstall it and add the package by name once.
 
@@ -58,4 +58,4 @@ npm run verify:pack
 
 This clean-package check runs entirely offline: it does not download a Whisper model or access real video sites.
 
-Job status and cancellation are process-local. See [README.zh.md](README.zh.md) for full configuration and platform details.
+A Stop signal from Harness cancels the current call, including queued transcriptions. Unloading a plugin instance cancels its remaining video jobs and waits for cleanup. Job status and cancellation are process-local. See [README.zh.md](README.zh.md) for full configuration and platform details.

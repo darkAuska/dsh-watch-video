@@ -28,6 +28,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - run: node --test tests/host-cancellation.test.mjs
       - run: node scripts/doctor.mjs --files-only
       - run: npm run verify:pack
       - name: Verify bootstrap and dependency files

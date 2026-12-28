@@ -906,6 +906,12 @@ function claimCompletion(job: ActiveJob) {
   return true;
 }
 
+function requestCancellation(job: ActiveJob, reason: string) {
+  if (job.phase !== 'running') return;
+  job.phase = 'cancelling';
+  job.controller.abort(reason);
+}
+
 export async function cancelJob(jobId: string) {
   if (!JOB_ID_PATTERN.test(jobId)) return { jobId, status: 'not_found', cancelled: false, message: 'job not found' };
   const job = activeJobs.get(jobId);
@@ -914,7 +920,7 @@ export async function cancelJob(jobId: string) {
     if (summary) return { jobId, status: summary.status, cancelled: summary.status === 'cancelled', message: 'job is already ' + summary.status };
     return { jobId, status: 'not_found', cancelled: false, message: 'job not found or no longer running' };
   }
-  if (job.phase === 'running') { job.phase = 'cancelling'; job.controller.abort(); }
+  requestCancellation(job, 'job cancelled by user');
   if (job.phase === 'cancelling' || job.phase === 'completing' || job.phase === 'failing') {
     await job.done;
     const status = finishedJobs.get(jobId)?.status ?? (job.phase === 'cancelling' ? 'cancelled' : job.phase === 'completing' ? 'completed' : 'failed');
@@ -923,12 +929,22 @@ export async function cancelJob(jobId: string) {
   return { jobId, status: job.phase, cancelled: false, message: 'job is already ' + job.phase };
 }
 
-export async function understand(args: UnderstandArgs, config: any) {
+type JobSignals = { signal?: AbortSignal; unload?: AbortSignal };
+
+export async function understand(args: UnderstandArgs, config: any, { signal, unload }: JobSignals = {}) {
+  function checkStartup() {
+    throwIfCancelled(signal);
+    throwIfCancelled(unload);
+  }
+  checkStartup();
   validateResourceConfig(config);
   config = { ...config };
   const source = await resolveMediaSource(args);
+  checkStartup();
   await recoverInterruptedJobs(config.outputDir, { staleJobAfterMs: config.staleJobAfterMs });
+  checkStartup();
   await cleanupArtifacts(config.outputDir, { retentionDays: config.retentionDays, maxTotalBytes: config.maxTotalBytes });
+  checkStartup();
   const jobId = crypto.randomUUID(); const jobDir = path.join(config.outputDir, jobId);
   const controller = new AbortController();
   let finishJob!: () => void;
@@ -968,10 +984,16 @@ export async function understand(args: UnderstandArgs, config: any) {
   const ytDlpArgs = ['--no-playlist', '--match-filter', 'duration <= ' + (config.maxDurationSeconds ?? DEFAULT_MAX_DURATION_SECONDS), '--max-filesize', String(maxFileBytes)];
   const bilibiliShortLink = source.kind === 'url' && new URL(source.value).hostname === 'b23.tv';
   if (bilibiliShortLink) ytDlpArgs.push('--no-simulate', '--print-to-file', 'before_dl:%(webpage_url)j', resolvedVideoPageFile);
+  // Keep the first cancellation reason, never the caller's arbitrary signal.reason.
+  const onStop = () => requestCancellation(job, 'job cancelled by DSH');
+  const onUnload = () => requestCancellation(job, 'job cancelled on plugin unload');
   activeJobs.set(jobId, job);
   try {
+    signal?.addEventListener('abort', onStop, { once: true });
+    unload?.addEventListener('abort', onUnload, { once: true });
     await fs.mkdir(jobDir, { recursive: true });
     await persistMetadata();
+    throwIfCancelled(controller.signal);
     heartbeatTimer = setInterval(() => {
       if (heartbeatStopped) return;
       metadata.heartbeatAt = new Date().toISOString();
@@ -1100,7 +1122,7 @@ export async function understand(args: UnderstandArgs, config: any) {
     };
   } catch (error) {
     if (job.phase === 'cancelling') {
-      job.phase = 'cancelled'; updateSummary(job, { status: 'cancelled', phase: 'cancelled', message: 'Job cancelled' }); metadata.status = 'cancelled'; metadata.phase = 'cancelled'; metadata.updatedAt = job.summary.updatedAt; metadata.cancelReason = 'job cancelled by user'; delete metadata.error;
+      job.phase = 'cancelled'; updateSummary(job, { status: 'cancelled', phase: 'cancelled', message: 'Job cancelled' }); metadata.status = 'cancelled'; metadata.phase = 'cancelled'; metadata.updatedAt = job.summary.updatedAt; metadata.cancelReason = controller.signal.reason; delete metadata.error;
       await persistMetadata();
       throw error instanceof JobCancelledError ? error : new JobCancelledError();
     }
@@ -1109,12 +1131,19 @@ export async function understand(args: UnderstandArgs, config: any) {
     job.phase = 'failed';
     throw error;
   } finally {
+    signal?.removeEventListener('abort', onStop);
+    unload?.removeEventListener('abort', onUnload);
     heartbeatStopped = true;
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     await metadataWriteChain.catch(() => undefined);
     try {
       const removeArtifacts = metadata.status === 'failed' || metadata.status === 'cancelled';
-      for (const item of await fs.readdir(jobDir).catch(() => [])) if (tempNames(item) || (removeArtifacts && transcriptArtifacts.has(item))) await fs.rm(path.join(jobDir, item), { recursive: true, force: true }).catch(() => undefined);
+      for (const item of await fs.readdir(jobDir).catch(() => [])) {
+        // yt-dlp can leave audio.wav.part, fragments or intermediate formats on stop.
+        if (tempNames(item) || (removeArtifacts && (transcriptArtifacts.has(item) || item.startsWith('audio.')))) {
+          await fs.rm(path.join(jobDir, item), { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+        }
+      }
     } finally {
       const finalPhase: FinalJobPhase = job.phase === 'completed' ? 'completed' : job.phase === 'cancelled' || job.phase === 'cancelling' ? 'cancelled' : 'failed';
       rememberFinished(jobId, job.summary);
@@ -1336,6 +1365,30 @@ export const cancelOutput = { schema: { type: 'object', additionalProperties: fa
 export const cancelToolDefinition = { name: 'dsh_watch_video_cancel', description: 'Cancel a running video understanding job in this process.', parameters: { jobId: { type: 'string', required: true } }, output: cancelOutput, execute: (args: any) => { if (Object.keys(args).length !== 1) throw new Error('cancel parameters only allow jobId'); return cancelJob(args.jobId); } };
 export const statusToolDefinition = { name: 'dsh_watch_video_status', description: 'Read one video understanding job status in this process.', parameters: { jobId: { type: 'string', required: true } }, output: statusOutput, execute: (args: any) => { if (Object.keys(args).length !== 1) throw new Error('status parameters only allow jobId'); return getJobStatus(args.jobId); } };
 export const listToolDefinition = { name: 'dsh_watch_video_list', description: 'List video understanding jobs in this process.', parameters: {}, output: listOutput, execute: (args: any) => { if (Object.keys(args).length !== 0) throw new Error('list parameters must be empty'); return listJobs(); } };
+type VideoCall = (args: UnderstandArgs, exec?: { signal?: AbortSignal }) => ReturnType<typeof understand>;
+
+function videoExecutor(ctx: any, config: any): VideoCall {
+  // Bind this registration to its own load cycle, including during hot reload.
+  const fiber = ctx.fiber;
+  if (typeof fiber?.task === 'function' && fiber.signal) {
+    const unload = fiber.signal;
+    return (args, exec) => fiber.task(() => understand(args, config, { signal: exec?.signal, unload }));
+  }
+
+  // Earlier Cordis versions have effects but no Fiber.task or Fiber.signal.
+  const lifetime = new AbortController();
+  const pending = new Set<ReturnType<typeof understand>>();
+  ctx.effect?.(() => async () => {
+    lifetime.abort();
+    await Promise.allSettled(pending);
+  });
+  return async (args, exec) => {
+    const task = understand(args, config, { signal: exec?.signal, unload: lifetime.signal });
+    pending.add(task);
+    try { return await task; } finally { pending.delete(task); }
+  };
+}
+
 export function apply(ctx: any, config: any) {
   ctx.tools.register((defineTool as any)({
     name: 'dsh_watch_video',
@@ -1346,7 +1399,7 @@ export function apply(ctx: any, config: any) {
       summaryInstruction: { type: 'string', description: 'User requirements for the final review notes, such as topics to emphasize.' },
     },
     output,
-    execute: (args: UnderstandArgs) => understand(args, config),
+    execute: videoExecutor(ctx, config),
   }));
   ctx.tools.register((defineTool as any)(cancelToolDefinition));
   ctx.tools.register((defineTool as any)(statusToolDefinition));

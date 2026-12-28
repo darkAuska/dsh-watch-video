@@ -1,5 +1,10 @@
 import fs from 'node:fs';
 const a = process.argv.slice(2);
+if (a.includes('--hold-subs') && a.includes('--skip-download')) {
+  fs.writeFileSync('audio.wav.part', 'partial');
+  fs.writeFileSync('source.pid', String(process.pid));
+  await new Promise(resolve => setTimeout(resolve, 8000));
+}
 const delayMs = Number(a.find((arg) => arg.startsWith('--delay-ms='))?.slice(11) || 0);
 if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
 fs.writeFileSync('yt-args.json', JSON.stringify(a));

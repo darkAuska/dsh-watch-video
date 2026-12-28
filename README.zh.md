@@ -95,7 +95,9 @@ B 站普通视频页及能解析为普通视频页的 `b23.tv` 短链，可以�
 
 ## 取消任务
 
-使用 `dsh_watch_video_cancel` 并传入运行中任务的 `jobId`。取消能力只在当前 Node 进程内有效：只能取消当前进程注册的任务，`metadata.json` 不保存进程对象。正在运行的 yt-dlp 或 Whisper 会在 Windows 上通过 `taskkill.exe /PID /T /F` 终止进程树，在 Unix 上终止 detached 进程组；等待转录槽位的任务会从 FIFO 队列移除且不占用槽位。取消工具会等待清理完成，metadata 最终记录 `status: cancelled` 和用户取消原因，并清除媒体、逐字稿、预览、SRT 半成品及临时文件。已完成或已失败任务不会被后续取消请求再次终止。
+从 0.1.8 起，DSH 发出停止信号时，插件会取消对应的字幕获取、下载或转录任务。停用或热重载插件时，插件会取消该实例仍在运行和排队的任务，等待清理结束。其他实例的任务和已完成的逐字稿不受影响。
+
+也可以使用 `dsh_watch_video_cancel` 并传入运行中任务的 `jobId`。取消能力只在当前 Node 进程内有效：只能取消当前进程注册的任务，`metadata.json` 不保存进程对象。正在运行的 yt-dlp 或 Whisper 会在 Windows 上通过 `taskkill.exe /PID /T /F` 终止进程树，在 Unix 上终止 detached 进程组；等待转录槽位的任务会从 FIFO 队列移除且不占用槽位。取消工具会等待清理完成，metadata 最终记录 `status: cancelled` 和取消来源，并清除媒体、逐字稿、预览、SRT 半成品及临时文件。已完成或已失败任务不会被后续取消请求再次终止。
 
 ## 查询任务
 
